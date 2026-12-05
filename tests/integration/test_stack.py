@@ -10,6 +10,7 @@ EXPECTED_SERVICES = {
     "risk-service",
     "settlement-service",
     "notification-service",
+    "exchange-service",
 }
 
 

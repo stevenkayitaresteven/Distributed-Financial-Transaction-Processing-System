@@ -1,0 +1,48 @@
+# Runs the exchange-service against a FAKE Binance, offline: no Binance account,
+# no keys, no network. Used by CI and by `make up-fake-binance`.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.fake-binance.yml up --build --wait
+#
+# The fake (tests/support/fake_binance.py) signs and checks requests like
+# Binance, serves the WebSocket API user data stream, and has /fake/* knobs to
+# make trades, deposits and withdrawals: http://localhost:9000/docs
+#
+# FAKE_BINANCE_MODE=live makes the fake behave like the live API (the /sapi
+# wallet endpoints exist: deposits, withdrawals, key permissions) and runs the
+# exchange-service in live mode against it: still offline, still the fake.
+
+services:
+  fake-binance:
+    image: dfps/python-service:${IMAGE_TAG:-dev}
+    restart: unless-stopped
+    command: ["uvicorn", "tests.support.fake_binance:app", "--host", "0.0.0.0", "--port", "9000"]
+    environment:
+      FAKE_BINANCE_API_KEY: fake-binance-key
+      FAKE_BINANCE_API_SECRET: fake-binance-secret
+      FAKE_BINANCE_MODE: ${FAKE_BINANCE_MODE:-testnet}
+    volumes:
+      - ./tests:/app/tests:ro
+    ports: ["127.0.0.1:9000:9000"]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=3)"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+      start_interval: 1s
+
+  exchange-service:
+    environment:
+      BINANCE_ENVIRONMENT: ${FAKE_BINANCE_MODE:-testnet}
+      BINANCE_REST_URL: http://fake-binance:9000
+      BINANCE_WS_API_URL: ws://fake-binance:9000/ws-api/v3
+      BINANCE_API_KEY: fake-binance-key
+      BINANCE_API_SECRET: fake-binance-secret
+      BINANCE_SYNC_INTERVAL_SECONDS: "15"
+    depends_on:
+      fake-binance:
+        condition: service_healthy

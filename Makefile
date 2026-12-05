@@ -19,7 +19,8 @@ DASHBOARD_DIR  := frontend/dashboard
 
 .PHONY: help venv env up down clean ps logs migrate verify demo test test-unit test-integration \
         lint format load seed psql redis-cli check-venv \
-        dashboard-install dashboard-dev dashboard-check e2e-install e2e
+        dashboard-install dashboard-dev dashboard-check e2e-install e2e \
+        up-fake-binance exchange-status exchange-sync exchange-rebaseline
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -37,8 +38,12 @@ up: ## Build images and start the whole stack (dashboard on http://localhost:300
 	$(COMPOSE) up --build --detach --wait --remove-orphans
 	@echo "Dashboard: $(DASHBOARD_URL)   API: $(GATEWAY_URL)/docs"
 
+up-fake-binance: ## Start the stack with the exchange-service on a fake Binance (offline)
+	$(COMPOSE) -f docker-compose.yml -f docker-compose.fake-binance.yml up --build --detach --wait --remove-orphans
+	@echo "Dashboard: $(DASHBOARD_URL)/exchange   Fake Binance: http://localhost:9000/docs"
+
 down: ## Stop the stack (keeps database volumes)
-	$(COMPOSE) down
+	$(COMPOSE) down --remove-orphans
 
 clean: ## Stop the stack AND delete Postgres/Redis volumes
 	$(COMPOSE) down --volumes --remove-orphans
@@ -94,6 +99,15 @@ e2e-install: ## Download the browser the end-to-end tests drive (once)
 
 e2e: ## Browser tests against the running dashboard (make up first)
 	cd $(DASHBOARD_DIR) && DFTPS_DASHBOARD_URL=$(DASHBOARD_URL) npx playwright test
+
+exchange-status: ## Binance connection, sync and reconciliation status
+	@curl -fsS $(GATEWAY_URL)/v1/exchange/status | $(PY) -m json.tool
+
+exchange-sync: ## Sync the Binance account now
+	@curl -fsS -X POST $(GATEWAY_URL)/v1/exchange/sync | $(PY) -m json.tool
+
+exchange-rebaseline: ## After a Binance testnet reset: retire the mirror and start a new one
+	@curl -fsS -X POST "$(GATEWAY_URL)/v1/exchange/rebaseline?confirm=true" | $(PY) -m json.tool
 
 psql: ## Open psql inside the Postgres container
 	$(COMPOSE) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'
