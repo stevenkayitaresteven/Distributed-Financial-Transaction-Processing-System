@@ -16,7 +16,7 @@ GATEWAY_URL = os.environ.get(
     "GATEWAY_URL", f"http://localhost:{os.environ.get('GATEWAY_PORT', '8000')}"
 )
 REDIS_URL = os.environ.get(
-    "INTEGRATION_REDIS_URL", f"redis://localhost:{os.environ.get('REDIS_PORT', '6379')}/0"
+    "INTEGRATION_REDIS_URL", f"redis://localhost:{os.environ.get('REDIS_PORT', '16379')}/0"
 )
 
 

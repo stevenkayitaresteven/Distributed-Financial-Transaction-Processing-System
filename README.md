@@ -81,7 +81,9 @@ Every service serves interactive API docs at `http://localhost:<port>/docs`.
 
 ## Quick start
 
-Prerequisites: Docker with Compose v2, Python 3.12+, `make`.
+Prerequisites: Docker with Compose v2, `make`, and Python 3.11+ for the local tooling
+(the services themselves run Python 3.13 inside Docker). With conda you can use any
+environment on 3.11 or newer; `PYTHON=python3.13 make venv` picks a specific interpreter.
 
 ```bash
 make venv                       # 1. create .venv and install pinned dependencies
@@ -136,11 +138,15 @@ Run a single service from the venv against the Compose databases:
 
 ```bash
 source .venv/bin/activate
+set -a; [ -f .env ] && source .env; set +a      # load your ports/password, if you made a .env
 docker compose up -d postgres redis
-DATABASE_URL=postgresql+asyncpg://fintech:fintech_dev_password@localhost:5432/fintech \
-REDIS_URL=redis://localhost:6379/0 \
+DATABASE_URL="postgresql+asyncpg://fintech:${POSTGRES_PASSWORD:-fintech_dev_password}@localhost:${POSTGRES_PORT:-15432}/fintech" \
+REDIS_URL="redis://localhost:${REDIS_PORT:-16379}/0" \
   uvicorn services.ledger_service.app.main:app --port 8103 --reload
 ```
+
+Postgres and Redis are published on host ports **15432** and **16379** by default, not
+5432/6379, so they never clash with a Postgres or Redis installed directly on your machine.
 
 ### Building behind a TLS-intercepting proxy
 
@@ -156,6 +162,16 @@ docker build --secret id=extra_ca,src=/path/to/ca-bundle.pem \
 ```bash
 docker compose up --no-build --detach --wait
 ```
+
+### Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `make venv`: `Python >= 3.11 is required` | The `python3` on your PATH is too old. Activate a newer environment (`conda create -n dfps python=3.13 -y && conda activate dfps`) or run `PYTHON=python3.12 make venv`. |
+| `make verify` / `make test`: `no virtual environment at .venv` | Run `make venv` first. |
+| `make up`: `address already in use` or `port is already allocated` | Something on your machine already uses that host port. Set the matching variable in `.env` (`POSTGRES_PORT`, `REDIS_PORT` or `GATEWAY_PORT`) to a free port and run `make up` again. A `.env` created before the 15432/16379 defaults may still say `5432`/`6379`; update those lines, or delete `.env` and run `make env`. |
+| A service stays `unhealthy` | `make ps` shows which one; `docker compose logs <service>` shows why. `curl -s localhost:8000/health/system` names the failing dependency. |
+| Start over from an empty database | `make clean` (deletes the volumes), then `make up`. |
 
 ---
 

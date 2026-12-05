@@ -3,7 +3,7 @@ name = "distributed-financial-system"
 version = "0.1.0"
 description = "Event-driven financial transaction processing: accounts, payments, ledger, risk, settlement."
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.11"
 license = { file = "LICENSE" }
 
 [tool.pytest.ini_options]
@@ -18,7 +18,7 @@ markers = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py312"
+target-version = "py311"
 extend-exclude = [".venv", "frontend"]
 
 [tool.ruff.lint]

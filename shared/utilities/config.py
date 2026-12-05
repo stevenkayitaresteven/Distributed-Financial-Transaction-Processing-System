@@ -8,7 +8,7 @@ variables, which Docker Compose (or Kubernetes, later) injects per container.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, TypeVar
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -46,7 +46,11 @@ class ServiceSettings(BaseSettings):
     diagnostics_enabled: bool = False
 
 
-def load_settings[SettingsT: ServiceSettings](
+# TypeVar rather than PEP 695 `def f[T: ...]` syntax keeps local tooling on Python 3.11.
+SettingsT = TypeVar("SettingsT", bound=ServiceSettings)
+
+
+def load_settings(
     cls: type[SettingsT] = ServiceSettings,  # type: ignore[assignment]
     **defaults: Any,
 ) -> SettingsT:
