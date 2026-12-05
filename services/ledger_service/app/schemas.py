@@ -7,14 +7,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from services.ledger_service.app.models import LedgerAccountKind, TransactionStatus
-from shared.events.contracts import DeclineReason, Direction, PaymentKind
+from services.ledger_service.app.models import LedgerAccountKind, TransactionKind, TransactionStatus
+from shared.events.contracts import DeclineReason, Direction
 
 
 class BalanceRead(BaseModel):
     account_id: UUID
     kind: LedgerAccountKind
-    currency: str
+    currency: str  # an ISO currency, or an exchange asset (BTC, USDT...)
+    label: str | None  # system and exchange accounts are named; customer accounts are not
     balance: int
     last_posting_id: int | None
     as_of: datetime | None  # time of the newest posting; None before the first one
@@ -31,6 +32,9 @@ class CurrencyHoldings(BaseModel):
     customer_balance: int
     customer_accounts: int
     external_funding: int  # net deposits: minus the SYSTEM funding account's balance
+    # Phase 4: held at an exchange, as mirrored from its reports (EXTERNAL accounts).
+    exchange_balance: int
+    exchange_accounts: int
 
 
 class BalancePage(BaseModel):
@@ -54,8 +58,11 @@ class PostingRead(BaseModel):
 
 
 class StatementLine(PostingRead):
-    payment_id: UUID
-    kind: PaymentKind
+    payment_id: UUID | None  # a payment's posting...
+    reference: str | None  # ...or an exchange record's (exactly one is set)
+    kind: TransactionKind
+    description: str | None
+    occurred_at: datetime | None
 
 
 class Statement(BaseModel):
@@ -70,13 +77,16 @@ class TransactionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    payment_id: UUID
-    kind: PaymentKind
+    payment_id: UUID | None
+    reference: str | None  # exchange activity: e.g. binance:1a2b3c4d:trade:BTCUSDT:42:0:TRADE:BTC
+    kind: TransactionKind
     status: TransactionStatus
     amount: int
     currency: str
     reject_reason: DeclineReason | None
     reject_detail: str | None
+    description: str | None
+    occurred_at: datetime | None  # when it happened at the exchange
     created_at: datetime
     postings: list[PostingRead]
 
@@ -90,7 +100,7 @@ class TransactionPage(BaseModel):
 
 class LedgerSummaryRow(BaseModel):
     currency: str
-    kind: PaymentKind
+    kind: TransactionKind
     status: TransactionStatus
     transactions: int
     amount: int

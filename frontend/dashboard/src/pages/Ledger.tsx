@@ -3,18 +3,25 @@ import { BookOpen, Scale } from "lucide-react";
 import { Fragment } from "react";
 import { Link } from "react-router";
 
-import { AccountRef, KindBadge, Money } from "@/components/domain";
+import { AccountRef, KindBadge, Money, ledgerAccountLabel } from "@/components/domain";
 import { Badge, StatusBadge } from "@/components/ui/Badge";
 import { Card, PageHeader } from "@/components/ui/Card";
 import { IdChip, Pagination, Segmented } from "@/components/ui/controls";
 import { DataTable } from "@/components/ui/DataTable";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/ui/feedback";
-import { formatDateTime, formatMoney, formatNumber, humanize } from "@/lib/format";
+import { formatDateTime, formatMinor, formatMoney, formatNumber, humanize } from "@/lib/format";
 import { useTitle, useUrlState } from "@/lib/hooks";
 import { useBalances, useLedgerSummary, useLedgerTransactions, useTrialBalance } from "@/lib/queries";
-import type { LedgerTransaction, PaymentKind, TransactionStatus } from "@/lib/types";
+import type { LedgerAccountKind, LedgerTransaction, TransactionKind, TransactionStatus } from "@/lib/types";
 
 const PAGE = 20;
+
+/** Journal type filter: each option is one or more transaction kinds. */
+const JOURNAL_KINDS: Record<string, TransactionKind[]> = {
+  TRANSFER: ["TRANSFER"],
+  DEPOSIT: ["DEPOSIT"],
+  EXCHANGE: ["EXCHANGE_OPENING", "EXCHANGE_TRADE", "EXCHANGE_FEE", "EXCHANGE_DEPOSIT", "EXCHANGE_WITHDRAWAL"],
+};
 
 export function LedgerPage() {
   useTitle("Ledger");
@@ -87,15 +94,17 @@ function TrialBalanceCard() {
               columns={[
                 { key: "currency", header: "Currency", cell: (c) => <span className="font-medium">{c.currency}</span> },
                 { key: "postings", header: "Postings", align: "right", cell: (c) => formatNumber(c.postings) },
-                { key: "debits", header: "Σ Debit", align: "right", cell: (c) => formatMoney(c.total_debits, c.currency) },
-                { key: "credits", header: "Σ Credit", align: "right", cell: (c) => formatMoney(c.total_credits, c.currency) },
+                // Amounts without the unit: the currency column names it, and
+                // eight-decimal crypto totals would not fit beside the summary.
+                { key: "debits", header: "Σ Debit", align: "right", cell: (c) => formatMinor(c.total_debits, c.currency) },
+                { key: "credits", header: "Σ Credit", align: "right", cell: (c) => formatMinor(c.total_credits, c.currency) },
                 {
                   key: "diff",
                   header: "Difference",
                   align: "right",
                   cell: (c) => (
                     <span className={c.total_debits === c.total_credits ? "text-ink-3" : "text-critical-ink"}>
-                      {formatMoney(c.total_debits - c.total_credits, c.currency)}
+                      {formatMinor(c.total_debits - c.total_credits, c.currency)}
                     </span>
                   ),
                 },
@@ -123,10 +132,10 @@ function TrialBalanceCard() {
 
 function JournalCard() {
   const [status, setStatus] = useUrlState<TransactionStatus | "">("status", "");
-  const [kind, setKind] = useUrlState<PaymentKind | "">("type", "");
+  const [kind, setKind] = useUrlState<"TRANSFER" | "DEPOSIT" | "EXCHANGE" | "">("type", "");
   const [offsetText, setOffset] = useUrlState<string>("offset", "0");
   const offset = Number(offsetText) || 0;
-  const journal = useLedgerTransactions({ status: status || undefined, kind: kind || undefined, limit: PAGE, offset });
+  const journal = useLedgerTransactions({ status: status || undefined, kind: JOURNAL_KINDS[kind], limit: PAGE, offset });
 
   return (
     <Card
@@ -144,6 +153,7 @@ function JournalCard() {
               { value: "", label: "All" },
               { value: "TRANSFER", label: "Transfers" },
               { value: "DEPOSIT", label: "Deposits" },
+              { value: "EXCHANGE", label: "Exchange" },
             ]}
           />
           <Segmented
@@ -212,9 +222,16 @@ function JournalEntry({ txn }: { txn: LedgerTransaction }) {
             <span className="text-[13px] font-medium text-ink">
               <Money amount={txn.amount} currency={txn.currency} />
             </span>
-            <span className="text-xs text-ink-3">
-              payment <IdChip id={txn.payment_id} to={`/payments/${txn.payment_id}`} />
-            </span>
+            {txn.payment_id ? (
+              <span className="text-xs text-ink-3">
+                payment <IdChip id={txn.payment_id} to={`/payments/${txn.payment_id}`} />
+              </span>
+            ) : (
+              <span className="min-w-0 truncate text-xs text-ink-3" title={txn.reference ?? undefined}>
+                {txn.description}
+                {txn.occurred_at && <> · at the exchange {formatDateTime(txn.occurred_at)}</>}
+              </span>
+            )}
           </div>
           {txn.status === "REJECTED" && (
             <div className="mt-1 text-xs text-critical-ink">
@@ -239,14 +256,14 @@ function JournalEntry({ txn }: { txn: LedgerTransaction }) {
 }
 
 function BalancesCard() {
-  const [kind, setKind] = useUrlState<"CUSTOMER" | "SYSTEM" | "">("accounts", "CUSTOMER");
+  const [kind, setKind] = useUrlState<LedgerAccountKind | "">("accounts", "CUSTOMER");
   const [offsetText, setOffset] = useUrlState<string>("offset", "0");
   const offset = Number(offsetText) || 0;
   const balances = useBalances({ kind: kind || undefined, limit: 50, offset });
   return (
     <Card
       title="Balances"
-      subtitle="Current balance of every ledger account. System accounts (external funding) run negative by design."
+      subtitle="Current balance of every ledger account. System accounts (external funding, exchange contra accounts) run negative by design; exchange accounts mirror a Binance wallet."
       bodyClassName="p-0"
       actions={
         <Segmented
@@ -257,6 +274,7 @@ function BalancesCard() {
           options={[
             { value: "CUSTOMER", label: "Customer" },
             { value: "SYSTEM", label: "System" },
+            { value: "EXTERNAL", label: "Exchange" },
             { value: "", label: "All" },
           ]}
         />
@@ -279,9 +297,20 @@ function BalancesCard() {
               {
                 key: "account",
                 header: "Account",
-                cell: (b) => (b.kind === "SYSTEM" ? <span className="text-ink-2">External funding · <IdChip id={b.account_id} /></span> : <AccountRef id={b.account_id} />),
+                cell: (b) =>
+                  b.kind === "CUSTOMER" ? (
+                    <AccountRef id={b.account_id} />
+                  ) : (
+                    <span className="text-ink-2">
+                      {ledgerAccountLabel(b)} · <IdChip id={b.account_id} />
+                    </span>
+                  ),
               },
-              { key: "kind", header: "Kind", cell: (b) => <Badge tone={b.kind === "SYSTEM" ? "accent" : "neutral"}>{humanize(b.kind)}</Badge> },
+              {
+                key: "kind",
+                header: "Kind",
+                cell: (b) => <Badge tone={b.kind === "CUSTOMER" ? "neutral" : "accent"}>{b.kind === "EXTERNAL" ? "Exchange" : humanize(b.kind)}</Badge>,
+              },
               { key: "currency", header: "Currency", cell: (b) => <span className="text-ink-2">{b.currency}</span> },
               { key: "balance", header: "Balance", align: "right", cell: (b) => <Money amount={b.balance} currency={b.currency} /> },
               { key: "asof", header: "Last posting", hideBelow: "md", cell: (b) => <span className="num text-xs text-ink-2">{formatDateTime(b.as_of)}</span> },

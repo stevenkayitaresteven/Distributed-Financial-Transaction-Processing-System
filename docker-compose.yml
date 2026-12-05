@@ -150,6 +150,25 @@ services:
     ports: ["127.0.0.1:8006:8000"]
     depends_on: *needs-schema
 
+  # Mirrors a Binance Spot account into the ledger. Off unless BINANCE_ENVIRONMENT
+  # is testnet or live (live: read-only keys only). Keys come from .env, never
+  # from this file. To try it without any Binance account:
+  #   docker compose -f docker-compose.yml -f docker-compose.fake-binance.yml up --build --wait
+  exchange-service:
+    <<: *python-service
+    command: ["uvicorn", "services.exchange_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *data-service-env
+      LEDGER_SERVICE_URL: http://ledger-service:8000
+      BINANCE_ENVIRONMENT: ${BINANCE_ENVIRONMENT:-off}
+      BINANCE_API_KEY: ${BINANCE_API_KEY:-}
+      BINANCE_API_SECRET: ${BINANCE_API_SECRET:-}
+      BINANCE_SYMBOLS: ${BINANCE_SYMBOLS:-BTCUSDT,ETHUSDT,BNBUSDT}
+      BINANCE_SYNC_INTERVAL_SECONDS: ${BINANCE_SYNC_INTERVAL_SECONDS:-60}
+      BINANCE_USER_STREAM_ENABLED: ${BINANCE_USER_STREAM_ENABLED:-true}
+    ports: ["127.0.0.1:8007:8000"]
+    depends_on: *needs-schema
+
   api-gateway:
     <<: *python-service
     command: ["uvicorn", "services.api_gateway.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
@@ -161,6 +180,7 @@ services:
       RISK_SERVICE_URL: http://risk-service:8000
       SETTLEMENT_SERVICE_URL: http://settlement-service:8000
       NOTIFICATION_SERVICE_URL: http://notification-service:8000
+      EXCHANGE_SERVICE_URL: http://exchange-service:8000
     # 127.0.0.1 until JWT auth lands in a later phase.
     ports: ["127.0.0.1:${GATEWAY_PORT:-8000}:8000"]
     depends_on:
@@ -177,6 +197,8 @@ services:
       settlement-service:
         condition: service_healthy
       notification-service:
+        condition: service_healthy
+      exchange-service:
         condition: service_healthy
 
   # ------------------------------------------------------------------- dashboard

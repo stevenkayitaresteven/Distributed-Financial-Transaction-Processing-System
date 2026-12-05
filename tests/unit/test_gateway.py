@@ -81,6 +81,7 @@ def test_unknown_resource_is_404_without_calling_any_service(gateway):
         ("/v1/balances/a-1", "ledger-service", "http://localhost:8003"),
         ("/v1/ledger/trial-balance", "ledger-service", "http://localhost:8003"),
         ("/v1/notifications?account_id=a-1", "notification-service", "http://localhost:8006"),
+        ("/v1/exchange/status", "exchange-service", "http://localhost:8007"),
     ],
 )
 def test_phase_2_resources_are_routed_to_their_owner(gateway, path, service, upstream):

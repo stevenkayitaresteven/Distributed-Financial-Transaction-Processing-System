@@ -14,7 +14,9 @@ each path through the system:
   8. a payment through the transactional outbox: payment -> ledger -> payment ->
      notification, with balances and the trial balance checked
   9. risk-service scored that payment (rules engine, shadow mode)
- 10. the dashboard: nginx serves the app and proxies the gateway, the live
+ 10. exchange-service: when Binance is configured (testnet, live, or the fake
+     Binance override), the mirrored account reconciles with the ledger
+ 11. the dashboard: nginx serves the app and proxies the gateway, the live
      WebSocket included (skip with --skip-dashboard)
 
 Exit code 0 when everything passes, 1 otherwise. Usage:
@@ -45,6 +47,7 @@ EXPECTED_SCHEMAS = {
     "risk-service": "risk",
     "settlement-service": "settlement",
     "notification-service": "notifications",
+    "exchange-service": "exchange",
 }
 
 if sys.stdout.isatty():
@@ -140,7 +143,8 @@ class Verifier:
             expect(actual == schema, f"{service} uses schema {actual!r}, expected {schema!r}")
         redis = self.system["gateway"]["dependencies"]["redis"]["details"]
         expect(redis.get("aof_enabled") is True, "Redis append-only persistence is disabled")
-        return f"6 schemas isolated; Redis {redis.get('redis_version')} with AOF on"
+        version = redis.get("redis_version")
+        return f"{len(EXPECTED_SCHEMAS)} schemas isolated; Redis {version} with AOF on"
 
     def postgres_roundtrip(self) -> str:
         owner = f"verify-{uuid.uuid4().hex[:8]}"
@@ -257,6 +261,39 @@ class Verifier:
             f"({assessment['level']}), recommendation: {assessment['recommendation']}"
         )
 
+    def exchange_mirror(self) -> str:
+        status = self.client.get("/v1/exchange/status")
+        expect(status.status_code == 200, f"/v1/exchange/status returned {status.status_code}")
+        body = status.json()
+        if not body["configured"]:
+            return f"Binance {body['environment']}: not configured, nothing to reconcile"
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            reconciliation = body.get("reconciliation") or {}
+            connection = body.get("connection") or {}
+            if reconciliation.get("status") == "MATCHED":
+                return (
+                    f"Binance {body['environment']}: {reconciliation['assets_checked']} assets "
+                    f"reconciled with the ledger, user stream "
+                    f"{(body.get('user_stream') or {}).get('state', 'off')}"
+                )
+            expect(
+                connection.get("status") != "BLOCKED",
+                f"Binance key refused: {connection.get('status_detail')}",
+            )
+            expect(
+                reconciliation.get("status") != "MISMATCH",
+                f"ledger and Binance disagree on {reconciliation.get('mismatched_assets')}",
+            )
+            expect(
+                time.monotonic() < deadline,
+                f"not reconciled after {self.wait_seconds:.0f}s: "
+                f"connection {connection.get('status')}, reconciliation "
+                f"{reconciliation.get('status')}",
+            )
+            time.sleep(1)
+            body = self.client.get("/v1/exchange/status").json()
+
     def dashboard_proxy(self) -> str:
         expect(self.dashboard.get("/healthz").text.strip() == "ok", "nginx /healthz did not answer")
         page = self.dashboard.get("/transfers")  # a client-side route: served the app shell
@@ -311,6 +348,7 @@ def main() -> int:
         "Payment flow (outbox -> ledger -> payment -> notification)", verifier.payment_flow
     )
     verifier.run("Risk engine scores the payment (shadow mode)", verifier.risk_scoring)
+    verifier.run("Exchange mirror (Binance -> ledger, reconciled)", verifier.exchange_mirror)
     if not args.skip_dashboard:
         verifier.run(
             "Dashboard (nginx -> gateway, same-origin WebSocket)", verifier.dashboard_proxy

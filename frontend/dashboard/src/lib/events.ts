@@ -12,6 +12,13 @@ const NAMES: Record<string, string> = {
   "payment.completed": "PAYMENT_COMPLETED",
   "payment.declined": "PAYMENT_DECLINED",
   "notification.sent": "NOTIFICATION_SENT",
+  "exchange.opening_balance.recorded": "EXCHANGE_OPENING",
+  "exchange.trade.executed": "EXCHANGE_TRADE",
+  "exchange.deposit.credited": "EXCHANGE_DEPOSIT",
+  "exchange.withdrawal.completed": "EXCHANGE_WITHDRAWAL",
+  "exchange.connection.changed": "EXCHANGE_CONNECTION",
+  "exchange.reconciliation.changed": "EXCHANGE_RECONCILIATION",
+  "ledger.external.posted": "LEDGER_EXTERNAL_POSTED",
 };
 
 export const EVENT_TYPES = Object.keys(NAMES);
@@ -27,7 +34,8 @@ export const STREAM_META: Record<string, { label: string; color: string; order: 
   "dfps.risk": { label: "Risk", color: CHART.series[1], order: 2 },
   "dfps.ledger": { label: "Ledger", color: CHART.series[2], order: 3 },
   "dfps.notifications": { label: "Notifications", color: CHART.series[4], order: 4 },
-  "dfps.diagnostics": { label: "Diagnostics", color: CHART.ink3, order: 5 },
+  "dfps.exchange": { label: "Exchange", color: CHART.series[3], order: 5 },
+  "dfps.diagnostics": { label: "Diagnostics", color: CHART.ink3, order: 6 },
 };
 
 export function streamMeta(stream: string) {

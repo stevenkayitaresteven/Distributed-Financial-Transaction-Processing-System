@@ -23,9 +23,11 @@ PAYMENTS: Final = f"{PREFIX}.payments"  # payment-service: payment.created / com
 LEDGER: Final = f"{PREFIX}.ledger"  # ledger-service: ledger.transaction.posted / rejected
 RISK: Final = f"{PREFIX}.risk"  # risk-service: risk.assessed
 NOTIFICATIONS: Final = f"{PREFIX}.notifications"  # notification-service: notification.sent
+# Phase 4: what happened at an external exchange (Binance): exchange-service.
+EXCHANGE: Final = f"{PREFIX}.exchange"
 
 # Every business stream, in the order money flows through them (dashboards, event log).
-BUSINESS: Final = (ACCOUNTS, PAYMENTS, RISK, LEDGER, NOTIFICATIONS)
+BUSINESS: Final = (ACCOUNTS, PAYMENTS, RISK, LEDGER, NOTIFICATIONS, EXCHANGE)
 
 # The single service allowed to write to each stream.
 PRODUCERS: Final[dict[str, str]] = {
@@ -34,6 +36,7 @@ PRODUCERS: Final[dict[str, str]] = {
     RISK: "risk-service",
     LEDGER: "ledger-service",
     NOTIFICATIONS: "notification-service",
+    EXCHANGE: "exchange-service",
     DIAGNOSTICS: "payment-service",
 }
 

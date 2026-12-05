@@ -14,6 +14,19 @@ import type {
   Currency,
   DepositCreate,
   EventPage,
+  Accepted,
+  ExchangeBalance,
+  ExchangeDeposit,
+  ExchangeStatus,
+  ExchangeTrade,
+  ExchangeWithdrawal,
+  LedgerAccountKind,
+  LedgerStatus,
+  Page,
+  ReconciliationRun,
+  SyncRun,
+  TransactionKind,
+  Unit,
   GatewayMetrics,
   LedgerSummaryRow,
   LedgerTransaction,
@@ -186,8 +199,8 @@ export const api = {
   balances: (
     query: {
       account_id?: UUID[];
-      kind?: "CUSTOMER" | "SYSTEM";
-      currency?: Currency;
+      kind?: LedgerAccountKind;
+      currency?: Unit;
       limit?: number;
       offset?: number;
     } = {},
@@ -202,7 +215,7 @@ export const api = {
       account_id?: UUID;
       payment_id?: UUID;
       status?: TransactionStatus;
-      kind?: PaymentKind;
+      kind?: TransactionKind[];
       limit?: number;
       offset?: number;
     } = {},
@@ -214,6 +227,26 @@ export const api = {
     request<{ items: LedgerSummaryRow[] }>("/v1/ledger/summary", { signal }),
   trialBalance: (signal?: AbortSignal) =>
     request<TrialBalance>("/v1/ledger/trial-balance", { signal }),
+
+  // exchange (Binance mirror): read-only, plus "sync now" and "rebaseline"
+  exchangeStatus: (signal?: AbortSignal) => request<ExchangeStatus>("/v1/exchange/status", { signal }),
+  exchangeBalances: (query: { include_zero?: boolean } = {}, signal?: AbortSignal) =>
+    request<ExchangeBalance[]>("/v1/exchange/balances", { query, signal }),
+  exchangeTrades: (
+    query: { symbol?: string; ledger_status?: LedgerStatus; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ) => request<Page<ExchangeTrade>>("/v1/exchange/trades", { query, signal }),
+  exchangeDeposits: (query: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
+    request<Page<ExchangeDeposit>>("/v1/exchange/deposits", { query, signal }),
+  exchangeWithdrawals: (query: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
+    request<Page<ExchangeWithdrawal>>("/v1/exchange/withdrawals", { query, signal }),
+  exchangeReconciliation: (query: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
+    request<Page<ReconciliationRun>>("/v1/exchange/reconciliation", { query, signal }),
+  exchangeSyncRuns: (query: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
+    request<Page<SyncRun>>("/v1/exchange/sync-runs", { query, signal }),
+  exchangeSync: () => request<Accepted>("/v1/exchange/sync", { method: "POST" }),
+  exchangeRebaseline: () =>
+    request<Accepted>("/v1/exchange/rebaseline", { method: "POST", query: { confirm: true } }),
 
   // risk
   riskAssessments: (

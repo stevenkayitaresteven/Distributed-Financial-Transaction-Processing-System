@@ -13,6 +13,7 @@ CREATE SCHEMA IF NOT EXISTS ledger;         -- ledger-service
 CREATE SCHEMA IF NOT EXISTS risk;           -- risk-service
 CREATE SCHEMA IF NOT EXISTS settlement;     -- settlement-service
 CREATE SCHEMA IF NOT EXISTS notifications;  -- notification-service
+CREATE SCHEMA IF NOT EXISTS exchange;       -- exchange-service
 
 -- Money columns are compared and summed exactly: use BIGINT minor units
 -- (see shared/schemas/money.py). Timestamps are always stored with time zone,

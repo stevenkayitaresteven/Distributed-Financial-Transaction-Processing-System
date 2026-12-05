@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import {
   formatCompact,
   formatMoney,
+  formatMinor,
   formatMoneyCompact,
+  formatQuantity,
   formatMs,
   formatPercent,
   formatRelative,
@@ -29,8 +31,38 @@ describe("formatMoney", () => {
     expect(formatMoney(100, "USD", { sign: "always" })).toBe("+$1.00");
   });
 
+  it("writes exchange assets to 8 decimals with their code, like format_amount", () => {
+    expect(formatMoney(1_000_000, "BTC")).toBe("0.01000000 BTC");
+    expect(formatMoney(-65_012_300_000, "USDT")).toBe("−650.12300000 USDT");
+    expect(formatMoney(1_000_000_000_000, "USDT")).toBe("10,000.00000000 USDT");
+    expect(formatMoney(1, "BTC")).toBe("0.00000001 BTC");
+  });
+
   it("is exact for the largest amount the platform accepts", () => {
     expect(formatMoney(10 ** 15, "USD")).toBe("$10,000,000,000,000.00");
+  });
+});
+
+describe("formatMinor and formatQuantity", () => {
+  it("writes the number alone, exactly", () => {
+    expect(formatMinor(150_000_000, "BTC")).toBe("1.50000000");
+    expect(formatMinor(-2_500_000_000, "USDT", { sign: "always" })).toBe("−25.00000000");
+    expect(formatMinor(100_000, "KRW", { sign: "always" })).toBe("+100,000");
+  });
+
+  it("groups decimal strings without turning them into floats", () => {
+    expect(formatQuantity("10000.5")).toBe("10,000.5");
+    expect(formatQuantity("-0.25")).toBe("−0.25");
+    expect(formatQuantity("0.123456789012345678")).toBe("0.123456789012345678");
+    expect(formatQuantity("1234567")).toBe("1,234,567");
+  });
+});
+
+describe("formatMoneyCompact", () => {
+  it("keeps significant digits for assets and abbreviates currencies", () => {
+    expect(formatMoneyCompact(100_999_000, "BTC")).toBe("1.00999 BTC");
+    expect(formatMoneyCompact(1_000_000_000_000, "USDT")).toBe("10K USDT");
+    expect(formatMoneyCompact(-22_900_000, "KRW")).toBe("−₩22.9M");
   });
 });
 

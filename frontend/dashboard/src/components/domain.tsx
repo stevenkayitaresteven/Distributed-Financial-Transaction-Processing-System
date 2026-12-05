@@ -1,14 +1,15 @@
 /** Small, domain-aware building blocks shared by the pages. */
 import { useQuery } from "@tanstack/react-query";
 import { clsx } from "clsx";
-import { ArrowDownToLine, ArrowLeftRight } from "lucide-react";
+import { ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, Coins, Flag, Percent, Repeat } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { Link } from "react-router";
 
 import { Badge } from "@/components/ui/Badge";
 import { api } from "@/lib/api";
 import { eventName, isFailureEvent, streamMeta } from "@/lib/events";
 import { formatMoney, formatScore, shortId } from "@/lib/format";
-import type { PaymentKind, RiskLevel } from "@/lib/types";
+import type { Balance, RiskLevel, TransactionKind } from "@/lib/types";
 
 /**
  * Owner names for the newest accounts, fetched once and shared: enough to label
@@ -25,16 +26,26 @@ export function useAccountDirectory() {
   });
 }
 
-/** Ledger-only system accounts (external funding), which the account service does not know. */
+/**
+ * Ledger-only accounts, which the account service does not know: external
+ * funding, and (Phase 4) the mirrored exchange wallets with their contra accounts.
+ */
 export function useSystemAccounts() {
   return useQuery({
     queryKey: ["balances", "system-accounts"],
     queryFn: async ({ signal }) => {
-      const page = await api.balances({ kind: "SYSTEM", limit: 50 }, signal);
-      return new Map(page.items.map((b) => [b.account_id, b.currency]));
+      const pages = await Promise.all(
+        (["SYSTEM", "EXTERNAL"] as const).map((kind) => api.balances({ kind, limit: 500 }, signal)),
+      );
+      return new Map<string, Balance>(pages.flatMap((page) => page.items.map((b) => [b.account_id, b])));
     },
-    staleTime: 5 * 60_000,
+    staleTime: 60_000,
   });
+}
+
+/** "External funding · KRW", or the ledger's own label ("Binance testnet · wallet · BTC"). */
+export function ledgerAccountLabel(b: Pick<Balance, "label" | "currency">): string {
+  return b.label ?? `External funding · ${b.currency}`;
 }
 
 export function AccountRef({
@@ -49,11 +60,15 @@ export function AccountRef({
   const directory = useAccountDirectory();
   const system = useSystemAccounts();
   if (!id) return <span className="text-ink-3">External</span>;
-  const systemCurrency = system.data?.get(id);
-  if (systemCurrency) {
+  const ledgerOnly = system.data?.get(id);
+  if (ledgerOnly) {
+    const [name, ...rest] = ledgerAccountLabel(ledgerOnly).split(" · ");
     return (
-      <span className={clsx("inline-flex items-baseline gap-1.5 text-ink-2", className)} title={`System account ${id}`}>
-        External funding <span className="text-[11px] text-ink-3">{systemCurrency}</span>
+      <span
+        className={clsx("inline-flex items-baseline gap-1.5 text-ink-2", className)}
+        title={`${ledgerOnly.kind === "EXTERNAL" ? "Exchange wallet" : "System account"} ${id}`}
+      >
+        {name} <span className="text-[11px] text-ink-3">{rest.join(" · ")}</span>
       </span>
     );
   }
@@ -91,14 +106,26 @@ export function Money({
   return <span className={clsx("whitespace-nowrap", className)}>{formatMoney(amount, currency, { sign })}</span>;
 }
 
-export function KindBadge({ kind }: { kind: PaymentKind }) {
-  return kind === "DEPOSIT" ? (
-    <Badge tone="neutral" icon={ArrowDownToLine}>
-      Deposit
-    </Badge>
-  ) : (
-    <Badge tone="neutral" icon={ArrowLeftRight}>
-      Transfer
+const KINDS: Record<TransactionKind, { label: string; icon: LucideIcon; exchange?: true }> = {
+  TRANSFER: { label: "Transfer", icon: ArrowLeftRight },
+  DEPOSIT: { label: "Deposit", icon: ArrowDownToLine },
+  EXCHANGE_OPENING: { label: "Opening", icon: Flag, exchange: true },
+  EXCHANGE_TRADE: { label: "Trade", icon: Repeat, exchange: true },
+  EXCHANGE_FEE: { label: "Fee", icon: Percent, exchange: true },
+  EXCHANGE_DEPOSIT: { label: "Crypto deposit", icon: ArrowDownToLine, exchange: true },
+  EXCHANGE_WITHDRAWAL: { label: "Withdrawal", icon: ArrowUpFromLine, exchange: true },
+};
+
+export function isExchangeKind(kind: TransactionKind): boolean {
+  return Boolean(KINDS[kind]?.exchange);
+}
+
+/** Transfer / Deposit for payments; exchange activity in the accent tone, with a coin. */
+export function KindBadge({ kind }: { kind: TransactionKind }) {
+  const meta = KINDS[kind] ?? { label: kind, icon: Coins };
+  return (
+    <Badge tone={meta.exchange ? "accent" : "neutral"} icon={meta.icon}>
+      {meta.label}
     </Badge>
   );
 }

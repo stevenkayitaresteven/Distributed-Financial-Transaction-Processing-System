@@ -260,7 +260,10 @@ function reconcile(totals: readonly StatusTotal[], ledger: readonly LedgerSummar
 
 function ReconciliationCard({ stats, filename, className }: { stats: PaymentStats | undefined; filename: string; className?: string }) {
   const ledger = useLedgerSummary();
-  const rows = stats && ledger.data ? reconcile(stats.totals, ledger.data.items) : [];
+  // Payments against their ledger transactions; exchange activity reconciles with
+  // Binance instead, on the Exchange page.
+  const paymentRows = ledger.data?.items.filter((r) => r.kind === "TRANSFER" || r.kind === "DEPOSIT") ?? [];
+  const rows = stats && ledger.data ? reconcile(stats.totals, paymentRows) : [];
   const allMatch = rows.every((r) => r.matches);
   const pending = stats ? rollup(stats.totals).pending : 0;
 

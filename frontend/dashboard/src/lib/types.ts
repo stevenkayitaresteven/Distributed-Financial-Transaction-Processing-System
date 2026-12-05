@@ -6,6 +6,8 @@
 export type UUID = string;
 export type ISODateTime = string;
 export type Currency = "KRW" | "JPY" | "USD" | "EUR";
+/** A ledger unit: an ISO currency, or an asset mirrored from an exchange (BTC, USDT...). */
+export type Unit = Currency | (string & {});
 
 // ---------------------------------------------------------------- accounts
 export type AccountStatus = "ACTIVE" | "FROZEN" | "CLOSED";
@@ -125,24 +127,38 @@ export interface PaymentStats {
 }
 
 // ---------------------------------------------------------------- ledger
-export type LedgerAccountKind = "CUSTOMER" | "SYSTEM";
+/** EXTERNAL mirrors a balance held outside DFTPS (an exchange wallet). */
+export type LedgerAccountKind = "CUSTOMER" | "SYSTEM" | "EXTERNAL";
+/** Payments post TRANSFER / DEPOSIT; the exchange mirror posts the EXCHANGE_* kinds. */
+export type TransactionKind =
+  | PaymentKind
+  | "EXCHANGE_OPENING"
+  | "EXCHANGE_DEPOSIT"
+  | "EXCHANGE_WITHDRAWAL"
+  | "EXCHANGE_TRADE"
+  | "EXCHANGE_FEE";
 export type Direction = "DEBIT" | "CREDIT";
 export type TransactionStatus = "POSTED" | "REJECTED";
 
 export interface Balance {
   account_id: UUID;
   kind: LedgerAccountKind;
-  currency: Currency;
+  currency: Unit;
+  /** Set for system and exchange accounts: "Binance testnet · wallet · BTC". */
+  label: string | null;
   balance: number;
   last_posting_id: number | null;
   as_of: ISODateTime | null;
 }
 
 export interface CurrencyHoldings {
-  currency: Currency;
+  currency: Unit;
   customer_balance: number;
   customer_accounts: number;
   external_funding: number;
+  /** Mirrored exchange wallets in this unit. */
+  exchange_balance: number;
+  exchange_accounts: number;
 }
 
 export interface BalancePage {
@@ -164,13 +180,17 @@ export interface Posting {
 }
 
 export interface StatementLine extends Posting {
-  payment_id: UUID;
-  kind: PaymentKind;
+  /** Null for exchange activity, which has a reference instead. */
+  payment_id: UUID | null;
+  reference: string | null;
+  kind: TransactionKind;
+  description: string | null;
+  occurred_at: ISODateTime | null;
 }
 
 export interface Statement {
   account_id: UUID;
-  currency: Currency;
+  currency: Unit;
   items: StatementLine[];
   limit: number;
   offset: number;
@@ -178,13 +198,17 @@ export interface Statement {
 
 export interface LedgerTransaction {
   id: UUID;
-  payment_id: UUID;
-  kind: PaymentKind;
+  /** Exactly one of payment_id (a payment) and reference (exchange activity) is set. */
+  payment_id: UUID | null;
+  reference: string | null;
+  kind: TransactionKind;
   status: TransactionStatus;
   amount: number;
-  currency: Currency;
+  currency: Unit;
   reject_reason: DeclineReason | null;
   reject_detail: string | null;
+  description: string | null;
+  occurred_at: ISODateTime | null;
   created_at: ISODateTime;
   postings: Posting[];
 }
@@ -197,15 +221,15 @@ export interface TransactionPage {
 }
 
 export interface LedgerSummaryRow {
-  currency: Currency;
-  kind: PaymentKind;
+  currency: Unit;
+  kind: TransactionKind;
   status: TransactionStatus;
   transactions: number;
   amount: number;
 }
 
 export interface CurrencyTotals {
-  currency: Currency;
+  currency: Unit;
   total_debits: number;
   total_credits: number;
   postings: number;
@@ -304,7 +328,14 @@ export interface NotificationPage {
 }
 
 // ---------------------------------------------------------------- events
-export type StreamName = "accounts" | "payments" | "risk" | "ledger" | "notifications" | "diagnostics";
+export type StreamName =
+  | "accounts"
+  | "payments"
+  | "risk"
+  | "ledger"
+  | "notifications"
+  | "exchange"
+  | "diagnostics";
 
 export interface StreamEvent {
   id: string; // Redis stream entry ID: "<ms>-<seq>"
@@ -436,4 +467,195 @@ export interface AvailabilityReport {
   window_seconds: number;
   collecting_since: ISODateTime;
   components: ComponentAvailability[];
+}
+
+// ---------------------------------------------------------------- exchange (Binance mirror)
+export type BinanceEnvironment = "off" | "testnet" | "live";
+export type ConnectionStatus = "PENDING" | "ACTIVE" | "BLOCKED" | "ERROR" | "RETIRED";
+export type OpeningStatus = "NOT_TAKEN" | "QUEUED" | "POSTED" | "EMPTY";
+export type ReconciliationStatus = "MATCHED" | "CHECKING" | "MISMATCH";
+export type AssetLineStatus = "MATCHED" | "DIFFERENT" | "NOT_MIRRORED";
+/** Where an exchange record stands with the ledger. */
+export type LedgerStatus = "IN_OPENING" | "WAITING" | "NO_EFFECT" | "QUEUED" | "POSTED" | "UNREPRESENTABLE";
+/** Exact decimal amounts arrive as strings ("0.01"), never floats. */
+export type Quantity = string;
+
+export interface ExchangeConnection {
+  id: UUID;
+  venue: string;
+  environment: BinanceEnvironment;
+  label: string;
+  status: ConnectionStatus;
+  status_detail: string;
+  key_fingerprint: string;
+  key_permissions: Record<string, unknown>;
+  opening_status: OpeningStatus;
+  opening_cutoff: ISODateTime | null;
+  opening_taken_at: ISODateTime | null;
+  unmirrored_assets: { asset: string; reason: string }[];
+  last_sync_at: ISODateTime | null;
+  last_history_sync_at: ISODateTime | null;
+  created_at: ISODateTime;
+}
+
+export interface SyncReport {
+  trigger: string;
+  outcome: "OK" | "PARTIAL" | "BLOCKED" | "RATE_LIMITED" | "ERROR" | (string & {});
+  detail: string;
+  new_trades: number;
+  new_deposits: number;
+  new_withdrawals: number;
+  events_queued: number;
+  started_at: ISODateTime;
+  finished_at: ISODateTime | null;
+}
+
+export interface SyncState {
+  running: boolean;
+  interval_seconds: number;
+  next_run_at: ISODateTime | null;
+  rate_limited_for_seconds: number;
+  used_weight_1m: number | null;
+  clock_offset_ms: number;
+  last: SyncReport | null;
+}
+
+export interface UserStreamState {
+  state: "CONNECTING" | "SUBSCRIBED" | "RECONNECTING" | "STOPPED";
+  connected_since: ISODateTime | null;
+  events_received: number;
+  last_event_type: string | null;
+  last_event_at: ISODateTime | null;
+  last_error: string | null;
+}
+
+/** One asset in a reconciliation, in minor units (8 decimals for crypto). */
+export interface AssetLine {
+  asset: string;
+  binance: number;
+  ledger: number;
+  queued: number;
+  in_flight: number;
+  difference: number;
+  status: AssetLineStatus;
+}
+
+export interface ReconciliationRun {
+  id: number;
+  connection_id: UUID;
+  status: ReconciliationStatus;
+  assets_checked: number;
+  mismatched_assets: string[];
+  lines: AssetLine[];
+  binance_time: ISODateTime;
+  checks: number;
+  last_checked_at: ISODateTime;
+  created_at: ISODateTime;
+}
+
+export interface ExchangeStatus {
+  venue: string;
+  environment: BinanceEnvironment;
+  configured: boolean;
+  read_only_enforced: boolean;
+  rest_url: string | null;
+  symbols: string[];
+  unknown_symbols: string[];
+  guidance: string;
+  notice: string | null;
+  connection: ExchangeConnection | null;
+  sync: SyncState | null;
+  user_stream: UserStreamState | null;
+  reconciliation: ReconciliationRun | null;
+}
+
+export interface ExchangeBalance {
+  asset: string;
+  free: Quantity;
+  locked: Quantity;
+  total: Quantity;
+  total_minor: number | null;
+  exchange_time: ISODateTime;
+  ledger_account_id: UUID;
+  reconciliation: AssetLine | null;
+}
+
+interface LedgerTracked {
+  ledger_status: LedgerStatus;
+  reference: string | null;
+  movements: { asset: string; amount: number; role: string }[] | null;
+  ledger_detail: string | null;
+  posted_at: ISODateTime | null;
+}
+
+export interface ExchangeTrade extends LedgerTracked {
+  id: number;
+  symbol: string;
+  trade_id: number;
+  order_id: number;
+  side: "BUY" | "SELL";
+  base_asset: string;
+  quote_asset: string;
+  price: Quantity;
+  qty: Quantity;
+  quote_qty: Quantity;
+  commission: Quantity;
+  commission_asset: string;
+  is_maker: boolean;
+  executed_at: ISODateTime;
+}
+
+export interface ExchangeDeposit extends LedgerTracked {
+  id: number;
+  external_id: string;
+  coin: string;
+  network: string;
+  amount: Quantity;
+  status: string;
+  status_code: number;
+  tx_id: string;
+  inserted_at: ISODateTime;
+  completed_at: ISODateTime | null;
+  in_opening: boolean;
+}
+
+export interface ExchangeWithdrawal extends LedgerTracked {
+  id: number;
+  external_id: string;
+  coin: string;
+  network: string;
+  amount: Quantity;
+  fee: Quantity;
+  status: string;
+  status_code: number;
+  tx_id: string;
+  applied_at: ISODateTime;
+  completed_at: ISODateTime | null;
+  in_opening: boolean;
+}
+
+export interface SyncRun {
+  id: number;
+  trigger: string;
+  outcome: string;
+  detail: string;
+  new_trades: number;
+  new_deposits: number;
+  new_withdrawals: number;
+  events_queued: number;
+  used_weight_1m: number | null;
+  started_at: ISODateTime;
+  finished_at: ISODateTime;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface Accepted {
+  status: string;
+  detail: string;
 }

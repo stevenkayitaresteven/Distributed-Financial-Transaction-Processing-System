@@ -19,3 +19,7 @@ redis==8.2.0
 
 # Service-to-service HTTP (API gateway -> services)
 httpx==0.29.0
+
+# WebSocket client: Binance's user data stream (exchange-service), and the
+# gateway's live-feed checks in the verify script and integration tests.
+websockets==17.4

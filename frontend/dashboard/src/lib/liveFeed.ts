@@ -26,8 +26,9 @@ export const STREAM_QUERY_KEYS: Record<string, readonly string[]> = {
   "dfps.accounts": ["accounts", "balances"],
   "dfps.payments": ["payments", "payment", "stats", "balances"],
   "dfps.risk": ["risk"],
-  "dfps.ledger": ["ledger", "balances", "statement", "payment"],
+  "dfps.ledger": ["ledger", "balances", "statement", "payment", "exchange"],
   "dfps.notifications": ["notifications"],
+  "dfps.exchange": ["exchange"],
 };
 
 export function staleQueryKeys(streams: Iterable<string>): string[] {

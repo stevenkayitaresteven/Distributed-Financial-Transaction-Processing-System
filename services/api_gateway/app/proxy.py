@@ -31,6 +31,7 @@ ROUTE_TABLE: dict[str, str] = {
     "ledger": "ledger-service",
     "notifications": "notification-service",
     "risk": "risk-service",
+    "exchange": "exchange-service",
 }
 
 # Connection-level headers must not be forwarded by a proxy (RFC 9110 section 7.6.1).

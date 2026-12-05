@@ -14,6 +14,7 @@ class GatewaySettings(ServiceSettings):
     risk_service_url: str = "http://localhost:8004"
     settlement_service_url: str = "http://localhost:8005"
     notification_service_url: str = "http://localhost:8006"
+    exchange_service_url: str = "http://localhost:8007"
 
     upstream_connect_timeout_seconds: float = Field(default=2.0, gt=0)
     upstream_timeout_seconds: float = Field(default=10.0, gt=0)
@@ -26,5 +27,6 @@ class GatewaySettings(ServiceSettings):
             "risk-service": self.risk_service_url,
             "settlement-service": self.settlement_service_url,
             "notification-service": self.notification_service_url,
+            "exchange-service": self.exchange_service_url,
         }
         return {name: url.rstrip("/") for name, url in urls.items()}

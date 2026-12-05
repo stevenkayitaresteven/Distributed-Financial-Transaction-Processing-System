@@ -19,8 +19,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from services.ledger_service.app.models import LedgerAccountKind
-from shared.events.contracts import DeclineReason, Direction, PostingLine
+from services.ledger_service.app.models import LedgerAccountKind, TransactionKind
+from shared.events.contracts import (
+    DeclineReason,
+    Direction,
+    ExchangeActivityKind,
+    PostingLine,
+)
+from shared.schemas.ledger_accounts import MovementRole
 from shared.schemas.money import format_amount
 
 
@@ -78,5 +84,73 @@ def plan_postings(
             direction=Direction.CREDIT,
             amount=amount,
             balance_after=credit.balance + amount,
+        ),
+    ]
+
+
+# -- Phase 4: exchange activity -----------------------------------------------------------
+#
+# An exchange wallet is mirrored by an EXTERNAL account per asset. Each movement
+# the exchange reports becomes one balanced transaction between that wallet
+# and a SYSTEM contra account for the movement's role (opening balance,
+# transfers, trading, fees), so every asset still sums to exactly zero:
+#
+#     buy 0.01 BTC for 650 USDT, fee 0.00001 BTC
+#       BTC   wallet  CREDIT 0.01000000   <- BTC   trading  DEBIT
+#       USDT  wallet  DEBIT  650.00000000 -> USDT  trading  CREDIT
+#       BTC   wallet  DEBIT  0.00001000   -> BTC   fees     CREDIT
+#
+# Nothing is declined: the exchange has already done it. If a wallet goes
+# below zero, the books are missing something, and reconciliation shows it.
+
+_ACTIVITY_KINDS = {
+    ExchangeActivityKind.OPENING_BALANCE: TransactionKind.EXCHANGE_OPENING,
+    ExchangeActivityKind.DEPOSIT: TransactionKind.EXCHANGE_DEPOSIT,
+    ExchangeActivityKind.WITHDRAWAL: TransactionKind.EXCHANGE_WITHDRAWAL,
+    ExchangeActivityKind.TRADE: TransactionKind.EXCHANGE_TRADE,
+}
+
+
+def external_transaction_kind(
+    activity: ExchangeActivityKind, role: MovementRole
+) -> TransactionKind:
+    if role is MovementRole.FEE:
+        return TransactionKind.EXCHANGE_FEE
+    return _ACTIVITY_KINDS[activity]
+
+
+def external_leg_reference(reference: str, index: int, role: MovementRole, asset: str) -> str:
+    """The unique reference of one leg (one movement) of an exchange record."""
+    return f"{reference}:{index}:{role.value}:{asset}"
+
+
+def plan_external_leg(
+    *, wallet: AccountState, contra: AccountState, amount: int
+) -> list[PostingLine]:
+    """The two postings recording a signed ``amount`` of change in ``wallet``.
+
+    Positive: the wallet grew, so CREDIT it and DEBIT the contra account.
+    Negative: the wallet shrank, so DEBIT it and CREDIT the contra account.
+    """
+    if amount == 0:
+        raise ValueError("a movement of zero moves nothing")
+    if wallet.account_id == contra.account_id:
+        raise ValueError("a wallet cannot be its own contra account")
+    if wallet.currency != contra.currency:
+        raise ValueError(f"wallet holds {wallet.currency}; contra holds {contra.currency}")
+    size = abs(amount)
+    debit, credit = (contra, wallet) if amount > 0 else (wallet, contra)
+    return [
+        PostingLine(
+            account_id=debit.account_id,
+            direction=Direction.DEBIT,
+            amount=size,
+            balance_after=debit.balance - size,
+        ),
+        PostingLine(
+            account_id=credit.account_id,
+            direction=Direction.CREDIT,
+            amount=size,
+            balance_after=credit.balance + size,
         ),
     ]
