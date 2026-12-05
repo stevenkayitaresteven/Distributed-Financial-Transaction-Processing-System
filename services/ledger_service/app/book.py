@@ -36,9 +36,29 @@ from services.ledger_service.app.models import (
     TransactionStatus,
     funding_account_id,
 )
-from services.ledger_service.app.posting import AccountState, Rejection, plan_postings
+from services.ledger_service.app.posting import (
+    AccountState,
+    Rejection,
+    external_leg_reference,
+    external_transaction_kind,
+    plan_external_leg,
+    plan_postings,
+)
 from shared.events.bus import PermanentEventError
-from shared.events.contracts import DeclineReason, PaymentCreated, PaymentKind, PostingLine
+from shared.events.contracts import (
+    DeclineReason,
+    Direction,
+    ExchangeActivity,
+    ExternalLegPosted,
+    PaymentCreated,
+    PaymentKind,
+    PostingLine,
+)
+from shared.schemas.ledger_accounts import (
+    CONTRA_LABELS,
+    exchange_contra_account_id,
+    exchange_wallet_account_id,
+)
 
 
 @dataclass(frozen=True)
@@ -55,13 +75,32 @@ class Rejected:
 
 
 async def open_account(
-    session: AsyncSession, account_id: UUID, *, currency: str, kind: LedgerAccountKind
+    session: AsyncSession,
+    account_id: UUID,
+    *,
+    currency: str,
+    kind: LedgerAccountKind,
+    label: str | None = None,
 ) -> None:
     """Create the ledger account if it does not exist yet (idempotent)."""
     await session.execute(
         pg_insert(LedgerAccount)
-        .values(id=account_id, kind=kind.value, currency=currency)
+        .values(id=account_id, kind=kind.value, currency=currency, label=label)
         .on_conflict_do_nothing(index_elements=["id"])
+    )
+
+
+async def _lock_accounts(session: AsyncSession, account_ids: list[UUID]) -> list[LedgerAccount]:
+    """Row-lock accounts in ascending ID order, so two writers can never deadlock."""
+    return list(
+        (
+            await session.scalars(
+                select(LedgerAccount)
+                .where(LedgerAccount.id.in_(sorted(account_ids)))
+                .order_by(LedgerAccount.id)
+                .with_for_update()
+            )
+        ).all()
     )
 
 
@@ -97,14 +136,7 @@ async def apply_payment(session: AsyncSession, payment: PaymentCreated) -> Poste
     ordered_ids = sorted(kinds)
     for account_id in ordered_ids:
         await open_account(session, account_id, currency=payment.currency, kind=kinds[account_id])
-    locked = (
-        await session.scalars(
-            select(LedgerAccount)
-            .where(LedgerAccount.id.in_(ordered_ids))
-            .order_by(LedgerAccount.id)
-            .with_for_update()
-        )
-    ).all()
+    locked = await _lock_accounts(session, ordered_ids)
 
     # 3. Read balances under the locks, then authorize.
     states: dict[UUID, AccountState] = {}
@@ -152,3 +184,130 @@ async def apply_payment(session: AsyncSession, payment: PaymentCreated) -> Poste
     )
     await session.flush()
     return Posted(transaction_id=transaction.id, postings=plan)
+
+
+# -- Phase 4: exchange activity -------------------------------------------------------------
+
+
+async def apply_external_activity(
+    session: AsyncSession, activity: ExchangeActivity
+) -> list[ExternalLegPosted]:
+    """Post every movement of an exchange record, inside the caller's (open) transaction.
+
+    Each movement becomes one transaction with a unique reference, so a record
+    sent twice (a re-sync, a redelivery) is posted once: legs already on the
+    books are returned as they were posted, not posted again. All legs of one
+    record commit together, or none do.
+    """
+    legs = []
+    accounts: dict[UUID, tuple[LedgerAccountKind, str, str]] = {}
+    for index, movement in enumerate(activity.movements):
+        wallet_id = exchange_wallet_account_id(activity.connection_id, movement.asset)
+        contra_id = exchange_contra_account_id(
+            activity.connection_id, movement.asset, movement.role
+        )
+        reference = external_leg_reference(activity.reference, index, movement.role, movement.asset)
+        legs.append((movement, wallet_id, contra_id, reference))
+        accounts[wallet_id] = (
+            LedgerAccountKind.EXTERNAL,
+            movement.asset,
+            f"{activity.account_label} · wallet · {movement.asset}",
+        )
+        accounts[contra_id] = (
+            LedgerAccountKind.SYSTEM,
+            movement.asset,
+            f"{activity.account_label} · {CONTRA_LABELS[movement.role]} · {movement.asset}",
+        )
+
+    for account_id, (kind, asset, label) in sorted(accounts.items()):
+        await open_account(session, account_id, currency=asset, kind=kind, label=label)
+    # Locks first, then look for legs already posted: a concurrent delivery of
+    # the same record waits here, then finds them.
+    locked = await _lock_accounts(session, list(accounts))
+    for account in locked:
+        if account.currency != accounts[account.id][1]:
+            raise PermanentEventError(
+                f"ledger account {account.id} holds {account.currency}, "
+                f"not {accounts[account.id][1]}"
+            )
+
+    references = [reference for *_, reference in legs]
+    existing = {
+        transaction.reference: transaction
+        for transaction in await session.scalars(
+            select(LedgerTransaction).where(LedgerTransaction.reference.in_(references))
+        )
+    }
+    existing_postings: dict[UUID, list[PostingLine]] = {}
+    if existing:
+        rows = await session.scalars(
+            select(Posting)
+            .where(Posting.transaction_id.in_([t.id for t in existing.values()]))
+            .order_by(Posting.id)
+        )
+        for row in rows:
+            existing_postings.setdefault(row.transaction_id, []).append(
+                PostingLine(
+                    account_id=row.account_id,
+                    direction=Direction(row.direction),
+                    amount=row.amount,
+                    balance_after=row.balance_after,
+                )
+            )
+
+    balances = {account.id: await current_balance(session, account.id) for account in locked}
+    posted: list[ExternalLegPosted] = []
+    for movement, wallet_id, contra_id, reference in legs:
+        if (done := existing.get(reference)) is not None:
+            posted.append(
+                ExternalLegPosted(
+                    transaction_id=done.id,
+                    asset=movement.asset,
+                    amount=movement.amount,
+                    postings=existing_postings.get(done.id, []),
+                )
+            )
+            continue
+        lines = plan_external_leg(
+            wallet=AccountState(
+                wallet_id, LedgerAccountKind.EXTERNAL, movement.asset, balances[wallet_id]
+            ),
+            contra=AccountState(
+                contra_id, LedgerAccountKind.SYSTEM, movement.asset, balances[contra_id]
+            ),
+            amount=movement.amount,
+        )
+        transaction = LedgerTransaction(
+            id=uuid4(),
+            reference=reference,
+            kind=external_transaction_kind(activity.kind, movement.role).value,
+            amount=abs(movement.amount),
+            currency=movement.asset,
+            status=TransactionStatus.POSTED.value,
+            description=activity.description,
+            occurred_at=activity.occurred_at,
+        )
+        session.add(transaction)
+        await session.flush()  # the transaction row before its postings (foreign key)
+        session.add_all(
+            Posting(
+                transaction_id=transaction.id,
+                account_id=line.account_id,
+                direction=line.direction.value,
+                amount=line.amount,
+                balance_after=line.balance_after,
+            )
+            for line in lines
+        )
+        await session.flush()  # in order: postings ids keep each account's sequence
+        for line in lines:
+            balances[line.account_id] = line.balance_after
+        posted.append(
+            ExternalLegPosted(
+                transaction_id=transaction.id,
+                asset=movement.asset,
+                amount=movement.amount,
+                postings=lines,
+            )
+        )
+    return posted

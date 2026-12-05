@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import BigInteger, case, exists, func, select, true
+from sqlalchemy import BigInteger, case, exists, func, literal, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.ledger_service.app.models import (
@@ -13,7 +13,9 @@ from services.ledger_service.app.models import (
     LedgerAccountKind,
     LedgerTransaction,
     Posting,
+    TransactionKind,
     TransactionStatus,
+    funding_account_id,
 )
 from services.ledger_service.app.schemas import (
     BalancePage,
@@ -30,7 +32,6 @@ from services.ledger_service.app.schemas import (
     TransactionRead,
     TrialBalance,
 )
-from shared.events.contracts import PaymentKind
 from shared.utilities.database import get_session
 
 MAX_BULK_ACCOUNTS = 500
@@ -68,7 +69,7 @@ async def list_balances(
         default=None, description="Repeat to fetch several accounts in one call"
     ),
     kind: LedgerAccountKind | None = Query(default=None),
-    currency: str | None = Query(default=None, min_length=3, max_length=3),
+    currency: str | None = Query(default=None, min_length=2, max_length=16),
     limit: int = Query(default=200, ge=1, le=MAX_BULK_ACCOUNTS),
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
@@ -83,6 +84,7 @@ async def list_balances(
         LedgerAccount.id,
         LedgerAccount.kind,
         LedgerAccount.currency,
+        LedgerAccount.label,
         newest.c.id.label("posting_id"),
         newest.c.balance_after,
         newest.c.created_at.label("as_of"),
@@ -102,6 +104,7 @@ async def list_balances(
             account_id=row.id,
             kind=row.kind,
             currency=row.currency,
+            label=row.label,
             balance=row.balance_after or 0,
             last_posting_id=row.posting_id,
             as_of=row.as_of,
@@ -110,25 +113,40 @@ async def list_balances(
     ]
 
     # Totals over every account (not just this page), from the same newest postings.
+    # SYSTEM accounts are the funding accounts and (Phase 4) exchange contra
+    # accounts; only the funding accounts measure money deposited from outside.
+    currencies = (await session.scalars(select(LedgerAccount.currency).distinct())).all()
+    funding_ids = [funding_account_id(code) for code in currencies]
+    role = case(
+        (LedgerAccount.id.in_(funding_ids), literal("FUNDING")), else_=LedgerAccount.kind
+    ).label("role")
     totals_newest = _newest_posting()
     held = func.coalesce(func.sum(func.coalesce(totals_newest.c.balance_after, 0)), 0)
     grouped = await session.execute(
-        select(LedgerAccount.currency, LedgerAccount.kind, held.cast(BigInteger), func.count())
+        select(LedgerAccount.currency, role, held.cast(BigInteger), func.count())
         .outerjoin(totals_newest, true())
-        .group_by(LedgerAccount.currency, LedgerAccount.kind)
+        .group_by(LedgerAccount.currency, role)
     )
     holdings: dict[str, CurrencyHoldings] = {}
-    for row_currency, row_kind, balance, accounts in grouped:
+    for row_currency, row_role, balance, accounts in grouped:
         entry = holdings.setdefault(
             row_currency,
             CurrencyHoldings(
-                currency=row_currency, customer_balance=0, customer_accounts=0, external_funding=0
+                currency=row_currency,
+                customer_balance=0,
+                customer_accounts=0,
+                external_funding=0,
+                exchange_balance=0,
+                exchange_accounts=0,
             ),
         )
-        if row_kind == LedgerAccountKind.CUSTOMER.value:
+        if row_role == LedgerAccountKind.CUSTOMER.value:
             entry.customer_balance += balance
             entry.customer_accounts += accounts
-        else:
+        elif row_role == LedgerAccountKind.EXTERNAL.value:
+            entry.exchange_balance += balance
+            entry.exchange_accounts += accounts
+        elif row_role == "FUNDING":
             entry.external_funding -= balance  # the funding account goes negative as money enters
     return BalancePage(
         items=items,
@@ -156,6 +174,7 @@ async def get_balance(
         account_id=account.id,
         kind=account.kind,
         currency=account.currency,
+        label=account.label,
         balance=newest.balance_after if newest else 0,
         last_posting_id=newest.id if newest else None,
         as_of=newest.created_at if newest else None,
@@ -171,7 +190,7 @@ async def get_statement(
 ) -> Statement:
     account = await _ledger_account(session, account_id)
     rows = await session.execute(
-        select(Posting, LedgerTransaction.payment_id, LedgerTransaction.kind)
+        select(Posting, LedgerTransaction)
         .join(LedgerTransaction, LedgerTransaction.id == Posting.transaction_id)
         .where(Posting.account_id == account_id)
         .order_by(Posting.id.desc())
@@ -180,9 +199,14 @@ async def get_statement(
     )
     items = [
         StatementLine(
-            **PostingRead.model_validate(posting).model_dump(), payment_id=payment_id, kind=kind
+            **PostingRead.model_validate(posting).model_dump(),
+            payment_id=transaction.payment_id,
+            reference=transaction.reference,
+            kind=transaction.kind,
+            description=transaction.description,
+            occurred_at=transaction.occurred_at,
         )
-        for posting, payment_id, kind in rows
+        for posting, transaction in rows
     ]
     return Statement(
         account_id=account.id, currency=account.currency, items=items, limit=limit, offset=offset
@@ -193,12 +217,15 @@ def _transaction_read(transaction: LedgerTransaction, postings: list[Posting]) -
     return TransactionRead(
         id=transaction.id,
         payment_id=transaction.payment_id,
+        reference=transaction.reference,
         kind=transaction.kind,
         status=transaction.status,
         amount=transaction.amount,
         currency=transaction.currency,
         reject_reason=transaction.reject_reason,
         reject_detail=transaction.reject_detail,
+        description=transaction.description,
+        occurred_at=transaction.occurred_at,
         created_at=transaction.created_at,
         postings=[PostingRead.model_validate(posting) for posting in postings],
     )
@@ -209,12 +236,12 @@ async def list_transactions(
     account_id: UUID | None = Query(default=None, description="Transactions that post to it"),
     payment_id: UUID | None = Query(default=None),
     transaction_status: TransactionStatus | None = Query(default=None, alias="status"),
-    kind: PaymentKind | None = Query(default=None),
+    kind: list[TransactionKind] | None = Query(default=None, description="Repeat for several"),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> TransactionPage:
-    """The journal: every decided payment, newest first, with its postings."""
+    """The journal: every decided payment and posted exchange leg, newest first, with postings."""
     query = select(LedgerTransaction)
     if account_id is not None:
         query = query.where(
@@ -226,8 +253,8 @@ async def list_transactions(
         query = query.where(LedgerTransaction.payment_id == payment_id)
     if transaction_status is not None:
         query = query.where(LedgerTransaction.status == transaction_status.value)
-    if kind is not None:
-        query = query.where(LedgerTransaction.kind == kind.value)
+    if kind:
+        query = query.where(LedgerTransaction.kind.in_([k.value for k in kind]))
 
     total = await session.scalar(select(func.count()).select_from(query.subquery()))
     transactions = (

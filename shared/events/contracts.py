@@ -17,19 +17,27 @@ The happy path of a transfer, one arrow per event:
 In parallel, risk-service scores every payment.created and publishes
 risk.assessed. In shadow mode (Phase 3a) that score is recorded and shown, but
 it never blocks a payment.
+
+Phase 4 mirrors an external exchange account (Binance) into the ledger:
+
+    exchange-service --exchange.trade.executed (and deposit, withdrawal,
+                       opening balance)--------> ledger-service
+    ledger-service   --ledger.external.posted---> exchange-service
 """
 
 from __future__ import annotations
 
+from datetime import datetime
 from enum import StrEnum
 from typing import TypeVar
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from shared.events.bus import PermanentEventError
 from shared.events.envelope import EventEnvelope
-from shared.schemas.money import Amount, CurrencyCode
+from shared.schemas.ledger_accounts import MovementRole
+from shared.schemas.money import MAX_MINOR_AMOUNT, Amount, CurrencyCode, UnitCode
 from shared.utilities.logging_config import request_id_ctx
 
 # -- event types --------------------------------------------------------------------
@@ -42,6 +50,25 @@ LEDGER_TRANSACTION_POSTED = "ledger.transaction.posted"
 LEDGER_TRANSACTION_REJECTED = "ledger.transaction.rejected"
 RISK_ASSESSED = "risk.assessed"
 NOTIFICATION_SENT = "notification.sent"
+
+# Phase 4: an external exchange account mirrored into the ledger.
+EXCHANGE_OPENING_BALANCE_RECORDED = "exchange.opening_balance.recorded"
+EXCHANGE_DEPOSIT_CREDITED = "exchange.deposit.credited"
+EXCHANGE_WITHDRAWAL_COMPLETED = "exchange.withdrawal.completed"
+EXCHANGE_TRADE_EXECUTED = "exchange.trade.executed"
+EXCHANGE_CONNECTION_CHANGED = "exchange.connection.changed"
+EXCHANGE_RECONCILIATION_CHANGED = "exchange.reconciliation.changed"
+LEDGER_EXTERNAL_POSTED = "ledger.external.posted"
+
+# The exchange events that move money in the books.
+EXCHANGE_ACTIVITY_EVENTS = frozenset(
+    {
+        EXCHANGE_OPENING_BALANCE_RECORDED,
+        EXCHANGE_DEPOSIT_CREDITED,
+        EXCHANGE_WITHDRAWAL_COMPLETED,
+        EXCHANGE_TRADE_EXECUTED,
+    }
+)
 
 
 class PaymentKind(StrEnum):
@@ -145,6 +172,84 @@ class NotificationSent(_Contract):
     kind: str
     amount: int
     currency: str
+
+
+# -- Phase 4: exchange activity ----------------------------------------------------------
+
+
+class ExchangeActivityKind(StrEnum):
+    OPENING_BALANCE = "OPENING_BALANCE"
+    DEPOSIT = "DEPOSIT"
+    WITHDRAWAL = "WITHDRAWAL"
+    TRADE = "TRADE"
+
+
+class BalanceMovement(_Contract):
+    """One change to one asset's balance at the exchange, in that asset's minor units.
+
+    Positive: the exchange now holds more for us (a buy's base asset, a deposit).
+    Negative: less (a buy's quote asset, a withdrawal, a fee).
+    """
+
+    asset: UnitCode
+    amount: int = Field(ge=-MAX_MINOR_AMOUNT, le=MAX_MINOR_AMOUNT)
+    role: MovementRole
+
+    @field_validator("amount")
+    @classmethod
+    def _non_zero(cls, value: int) -> int:
+        if value == 0:
+            raise ValueError("a movement of zero moves nothing")
+        return value
+
+
+class ExchangeActivity(_Contract):
+    """Something that changed balances at the exchange, as the exchange reported it.
+
+    ``reference`` identifies the record at the exchange (e.g. a trade ID) and
+    is unique per connection: the ledger posts each reference at most once,
+    however often it is sent.
+    """
+
+    connection_id: UUID
+    venue: str  # "binance"
+    environment: str  # "testnet" or "live"
+    account_label: str  # e.g. "Binance testnet"
+    kind: ExchangeActivityKind
+    reference: str = Field(min_length=1, max_length=160)
+    occurred_at: datetime
+    description: str = Field(max_length=300)
+    movements: list[BalanceMovement] = Field(min_length=1)
+
+
+class ExternalLegPosted(_Contract):
+    transaction_id: UUID
+    asset: str
+    amount: int  # signed, as in the movement
+    postings: list[PostingLine]
+
+
+class LedgerExternalPosted(_Contract):
+    """The ledger has recorded an exchange activity (or had already: same reply)."""
+
+    connection_id: UUID
+    reference: str
+    legs: list[ExternalLegPosted]
+
+
+class ExchangeConnectionChanged(_Contract):
+    connection_id: UUID
+    venue: str
+    environment: str
+    status: str  # ACTIVE, BLOCKED, ERROR
+    detail: str
+
+
+class ExchangeReconciliationChanged(_Contract):
+    connection_id: UUID
+    status: str  # MATCHED, MISMATCH
+    assets_checked: int
+    mismatched_assets: list[str]
 
 
 # -- helpers ------------------------------------------------------------------------
