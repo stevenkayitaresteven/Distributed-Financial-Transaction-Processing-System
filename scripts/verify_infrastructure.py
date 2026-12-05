@@ -11,6 +11,8 @@ each path through the system:
   5. request IDs propagate gateway -> service -> response
   6. invalid input is rejected (422) and unknown routes return 404
   7. payment-service -> Redis Streams -> ledger, risk and notification consumer groups
+  8. a payment through the transactional outbox: payment -> ledger -> payment ->
+     notification, with balances and the trial balance checked
 
 Exit code 0 when everything passes, 1 otherwise. Usage:
 
@@ -178,6 +180,58 @@ class Verifier:
             f"consumers never received event {event_id}: missing {receipts['missing']}"
         )
 
+    def payment_flow(self) -> str:
+        accounts = []
+        for name in ("verify-payer", "verify-payee"):
+            response = self.client.post("/v1/accounts", json={"owner_name": name})
+            expect(response.status_code == 201, f"create account returned {response.status_code}")
+            accounts.append(response.json()["id"])
+        payer, payee = accounts
+        started = time.monotonic()
+        deposit = self._settle(
+            "/v1/deposits", {"account_id": payer, "amount": 1_000, "currency": "KRW"}
+        )
+        expect(deposit["status"] == "COMPLETED", f"deposit ended {deposit['status']}")
+        transfer = self._settle(
+            "/v1/transfers",
+            {
+                "source_account_id": payer,
+                "destination_account_id": payee,
+                "amount": 400,
+                "currency": "KRW",
+            },
+        )
+        expect(transfer["status"] == "COMPLETED", f"transfer ended {transfer['status']}")
+        elapsed_ms = (time.monotonic() - started) * 1000
+
+        balances = [self.client.get(f"/v1/balances/{a}").json()["balance"] for a in accounts]
+        expect(balances == [600, 400], f"balances are {balances}, expected [600, 400]")
+        deadline = time.monotonic() + 10
+        notified = 0
+        while time.monotonic() < deadline and notified < 2:
+            notified = len(
+                self.client.get("/v1/notifications", params={"payment_id": transfer["id"]}).json()[
+                    "items"
+                ]
+            )
+            time.sleep(0.05)
+        expect(notified == 2, f"{notified} of 2 parties notified")
+        trial = self.client.get("/v1/ledger/trial-balance").json()
+        expect(trial["balanced"], f"ledger does not balance: {trial}")
+        return f"deposit + transfer completed in {elapsed_ms:.0f}ms; 2 notified; books balance"
+
+    def _settle(self, path: str, body: dict) -> dict:
+        response = self.client.post(path, json=body, headers={"Idempotency-Key": str(uuid.uuid4())})
+        expect(response.status_code == 202, f"POST {path} returned {response.status_code}")
+        payment_id = response.json()["id"]
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            payment = self.client.get(f"/v1/payments/{payment_id}").json()
+            if payment["status"] != "PENDING":
+                return payment
+            time.sleep(0.05)
+        raise CheckFailed(f"payment {payment_id} still PENDING after 10s: is the outbox relay up?")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -196,6 +250,9 @@ def main() -> int:
     verifier.run("Request ID propagation", verifier.request_id_propagation)
     verifier.run("Input validation and routing errors", verifier.input_validation)
     verifier.run("Redis Streams fan-out (payment -> 3 consumers)", verifier.event_bus_fanout)
+    verifier.run(
+        "Payment flow (outbox -> ledger -> payment -> notification)", verifier.payment_flow
+    )
 
     failed = [result for result in verifier.results if not result.passed]
     passed = len(verifier.results) - len(failed)

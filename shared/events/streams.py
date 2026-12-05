@@ -3,6 +3,9 @@
 Keep every stream name here, so producers and consumers can never disagree on a
 string. Business streams (payments, ledger, risk, settlement) are added with
 the phases that produce them.
+
+Each business stream has exactly one producer, which writes to it only through
+its transactional outbox (see ``shared/events/outbox.py``).
 """
 
 from __future__ import annotations
@@ -13,6 +16,11 @@ PREFIX: Final = "dfps"
 
 # Infrastructure diagnostics: proves fan-out from one producer to many groups.
 DIAGNOSTICS: Final = f"{PREFIX}.diagnostics"
+
+# Business streams (Phase 2), named after their producer.
+ACCOUNTS: Final = f"{PREFIX}.accounts"  # account-service: account.opened
+PAYMENTS: Final = f"{PREFIX}.payments"  # payment-service: payment.created / completed / declined
+LEDGER: Final = f"{PREFIX}.ledger"  # ledger-service: ledger.transaction.posted / rejected
 
 
 def dead_letter(stream: str) -> str:

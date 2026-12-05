@@ -1,12 +1,16 @@
-"""Notification Service: tells the outside world what happened (schema ``notifications``).
+"""Notification Service: tells account holders what happened (schema ``notifications``).
 
-Phase 1: infrastructure wiring and a diagnostics consumer on the event bus.
-Next:    signed webhooks (HMAC) with retries and a delivery log, driven by
-         payment and ledger events.
+Consumes ``payment.completed`` and ``payment.declined`` and records one
+notification per affected account: idempotently, so a redelivered event never
+notifies anyone twice. Delivery is a log line for now; signed webhooks (HMAC)
+with retries and a delivery log come in a later phase.
 """
 
+from services.notification_service.app.consumer import handle_payment_event
+from services.notification_service.app.routes import router
+from shared.events import streams
 from shared.events.consumers import diagnostics_consumers
-from shared.utilities.app_factory import create_service_app
+from shared.utilities.app_factory import ConsumerSpec, create_service_app
 from shared.utilities.config import load_settings
 
 settings = load_settings(service_name="notification-service", db_schema="notifications")
@@ -14,6 +18,10 @@ settings = load_settings(service_name="notification-service", db_schema="notific
 app = create_service_app(
     settings,
     title="Notification Service",
-    description="Delivers webhooks and notifications for financial events.",
-    consumers=diagnostics_consumers(settings),
+    description="Notifies account holders about payments; webhooks in a later phase.",
+    routers=[router],
+    consumers=[
+        ConsumerSpec(stream=streams.PAYMENTS, handler=handle_payment_event),
+        *diagnostics_consumers(settings),
+    ],
 )

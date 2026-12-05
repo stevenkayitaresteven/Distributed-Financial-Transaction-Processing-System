@@ -11,12 +11,25 @@ import os
 import httpx
 import pytest
 from redis.asyncio import Redis
+from sqlalchemy.exc import SQLAlchemyError
+
+from shared.utilities.database import Database
 
 GATEWAY_URL = os.environ.get(
     "GATEWAY_URL", f"http://localhost:{os.environ.get('GATEWAY_PORT', '8000')}"
 )
 REDIS_URL = os.environ.get(
     "INTEGRATION_REDIS_URL", f"redis://localhost:{os.environ.get('REDIS_PORT', '16379')}/0"
+)
+# Same defaults as docker-compose.yml; `make test-integration` exports your .env values.
+DATABASE_URL = os.environ.get(
+    "INTEGRATION_DATABASE_URL",
+    "postgresql+asyncpg://{user}:{password}@localhost:{port}/{db}".format(
+        user=os.environ.get("POSTGRES_USER", "fintech"),
+        password=os.environ.get("POSTGRES_PASSWORD", "fintech_dev_password"),
+        port=os.environ.get("POSTGRES_PORT", "15432"),
+        db=os.environ.get("POSTGRES_DB", "fintech"),
+    ),
 )
 
 
@@ -46,3 +59,21 @@ async def redis() -> Redis:
         pytest.skip(f"Redis not reachable at {REDIS_URL}; run `make up` first")
     yield client
     await client.aclose()
+
+
+@pytest.fixture
+async def ledger_db() -> Database:
+    """Direct access to the ledger schema, for tests of the database's own guarantees."""
+    database = Database(
+        DATABASE_URL, schema="ledger", application_name="integration-tests", pool_size=25
+    )
+    try:
+        await database.ping()
+    except (OSError, SQLAlchemyError) as exc:
+        await database.dispose()
+        pytest.skip(
+            f"PostgreSQL not reachable ({type(exc).__name__}); run `make up`, and run the "
+            "tests through `make test-integration` so your .env credentials are used"
+        )
+    yield database
+    await database.dispose()

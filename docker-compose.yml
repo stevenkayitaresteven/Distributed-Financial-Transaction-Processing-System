@@ -4,7 +4,7 @@
 #   python scripts/verify_infrastructure.py # or: make verify
 #
 # Start-up order is enforced with health checks, not sleeps:
-#   postgres + redis healthy -> account-migrate completes -> services healthy -> gateway
+#   postgres + redis healthy -> migrate completes -> services healthy -> gateway
 #
 # Only the gateway is meant for clients. Every other host port is bound to
 # 127.0.0.1 for local debugging (each service serves Swagger UI at /docs).
@@ -85,12 +85,13 @@ services:
       retries: 10
 
   # ---------------------------------------------------------------- migrations
-  # One-shot job: applies Alembic migrations, then exits 0. account-service
-  # starts only after it succeeds, so it never runs against an old schema.
-  account-migrate:
+  # One-shot job: applies every service's Alembic migrations (each to its own
+  # schema), then exits 0. Services with tables start only after it succeeds,
+  # so they never run against an old schema.
+  migrate:
     <<: *python-service
     restart: "no"
-    command: ["alembic", "-c", "services/account_service/alembic.ini", "upgrade", "head"]
+    command: ["python", "-m", "shared.utilities.migrate_all"]
     environment:
       DATABASE_URL: *database-url
     depends_on:
@@ -105,24 +106,27 @@ services:
     command: ["uvicorn", "services.account_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
     ports: ["127.0.0.1:8001:8000"]
-    depends_on:
+    depends_on: &needs-schema
       <<: *needs-infra
-      account-migrate:
+      migrate:
         condition: service_completed_successfully
 
   payment-service:
     <<: *python-service
     command: ["uvicorn", "services.payment_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
-    environment: *data-service-env
+    environment:
+      <<: *data-service-env
+      # Intake verifies accounts synchronously ("does Account A exist?").
+      ACCOUNT_SERVICE_URL: http://account-service:8000
     ports: ["127.0.0.1:8002:8000"]
-    depends_on: *needs-infra
+    depends_on: *needs-schema
 
   ledger-service:
     <<: *python-service
     command: ["uvicorn", "services.ledger_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
     ports: ["127.0.0.1:8003:8000"]
-    depends_on: *needs-infra
+    depends_on: *needs-schema
 
   risk-service:
     <<: *python-service
@@ -143,7 +147,7 @@ services:
     command: ["uvicorn", "services.notification_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
     ports: ["127.0.0.1:8006:8000"]
-    depends_on: *needs-infra
+    depends_on: *needs-schema
 
   api-gateway:
     <<: *python-service

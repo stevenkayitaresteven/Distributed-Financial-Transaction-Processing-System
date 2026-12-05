@@ -5,6 +5,7 @@ Every service gets the same production behaviour from here:
 * JSON logs carrying a request ID, which is propagated through ``X-Request-ID``;
 * a PostgreSQL pool and a Redis client, opened at start-up and closed on shutdown;
 * Redis Streams consumers running as background tasks;
+* optionally a transactional-outbox relay publishing the service's events;
 * ``/health/live`` and ``/health/ready``, with readiness covering every dependency;
 * uniform JSON errors: 503 + Retry-After when a dependency is down, 500 for bugs.
 """
@@ -27,10 +28,12 @@ from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
+from sqlalchemy import Table
 from sqlalchemy import exc as sa_exc
 
 from shared.events.bus import EventPublisher, StreamConsumer
 from shared.events.envelope import EventEnvelope
+from shared.events.outbox import OutboxRelay
 from shared.utilities.config import ServiceSettings
 from shared.utilities.database import Database
 from shared.utilities.health import HealthCheck, build_health_router
@@ -43,6 +46,11 @@ REQUEST_ID_HEADER = "X-Request-ID"
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 RETRY_AFTER_SECONDS = 5
 
+
+class DependencyUnavailableError(RuntimeError):
+    """Another service this one calls synchronously is unreachable or failing (HTTP 503)."""
+
+
 # Errors meaning "a dependency is unreachable right now", not "this code is wrong".
 _OUTAGE_ERRORS: tuple[type[BaseException], ...] = (
     OSError,  # connection refused, DNS failure, socket timeout
@@ -51,6 +59,7 @@ _OUTAGE_ERRORS: tuple[type[BaseException], ...] = (
     sa_exc.TimeoutError,  # connection pool exhausted
     RedisConnectionError,
     RedisTimeoutError,
+    DependencyUnavailableError,
 )
 
 
@@ -70,8 +79,19 @@ class ServiceRuntime:
     redis: Redis | None = None
     publisher: EventPublisher | None = None
     consumers: list[StreamConsumer] = field(default_factory=list)
+    outbox_relay: OutboxRelay | None = None
     # Service-specific resources, e.g. the gateway's upstream HTTP client.
     resources: dict[str, Any] = field(default_factory=dict)
+
+    def require_db(self) -> Database:
+        if self.db is None:
+            raise RuntimeError(f"{self.settings.service_name}: DATABASE_URL is not configured")
+        return self.db
+
+    def notify_outbox(self) -> None:
+        """Wake the outbox relay after a COMMIT that queued events (lower latency)."""
+        if self.outbox_relay is not None:
+            self.outbox_relay.notify()
 
     def require_redis(self) -> Redis:
         if self.redis is None:
@@ -110,6 +130,8 @@ def collect_checks(
         checks["redis"] = partial(redis_ping, runtime.redis)
     for consumer in runtime.consumers:
         checks[f"consumer:{consumer.stream}"] = consumer.health
+    if runtime.outbox_relay is not None:
+        checks["outbox"] = runtime.outbox_relay.health
     for name, factory in extra_checks.items():
         checks[name] = factory(runtime)
     return checks
@@ -122,6 +144,7 @@ def create_service_app(
     description: str = "",
     routers: Sequence[APIRouter] = (),
     consumers: Sequence[ConsumerSpec] = (),
+    outbox: Table | None = None,
     extra_checks: Mapping[str, CheckFactory] | None = None,
     on_startup: RuntimeHook | None = None,
     on_shutdown: RuntimeHook | None = None,
@@ -144,9 +167,15 @@ def create_service_app(
             runtime.publisher = EventPublisher(runtime.redis, maxlen=settings.event_stream_maxlen)
 
         consumer_name = f"{settings.service_name}@{socket.gethostname()}"
-        for spec in consumers:
+        if consumers and runtime.redis is None:
+            # Only sensible in unit tests: in Compose, REDIS_URL is always set.
+            logger.warning(
+                "REDIS_URL is not configured: event consumers are disabled",
+                extra={"streams": [spec.stream for spec in consumers]},
+            )
+        for spec in consumers if runtime.redis is not None else ():
             consumer = StreamConsumer(
-                runtime.require_redis(),
+                runtime.redis,
                 stream=spec.stream,
                 group=spec.group or settings.service_name,
                 consumer=consumer_name,
@@ -154,6 +183,13 @@ def create_service_app(
             )
             runtime.consumers.append(consumer)
             consumer.start()
+
+        # The relay needs both ends: rows come from Postgres, events go to Redis.
+        if outbox is not None and runtime.db is not None and runtime.redis is not None:
+            runtime.outbox_relay = OutboxRelay(
+                runtime.db, runtime.redis, outbox, maxlen=settings.event_stream_maxlen
+            )
+            runtime.outbox_relay.start()
 
         if on_startup is not None:
             await on_startup(runtime)
@@ -166,6 +202,8 @@ def create_service_app(
         finally:
             for consumer in runtime.consumers:
                 await consumer.stop()
+            if runtime.outbox_relay is not None:
+                await runtime.outbox_relay.stop()
             if on_shutdown is not None:
                 await on_shutdown(runtime)
             if runtime.redis is not None:

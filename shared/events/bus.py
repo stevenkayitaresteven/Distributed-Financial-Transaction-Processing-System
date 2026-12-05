@@ -10,8 +10,13 @@ Delivery semantics
   fails or the process crashes, the message stays in the group's pending list
   and is retried. Delivery is therefore *at least once*, and handlers must be
   idempotent (deduplicate on ``event_id``).
-* A message that can never be parsed goes to a dead-letter stream, so one bad
-  message cannot block the consumer forever.
+* A message that can never be processed goes to a dead-letter stream, so one bad
+  message cannot block the consumer forever: one that cannot be parsed, or one
+  whose handler raises ``PermanentEventError``. Any other handler error is
+  treated as transient (database restarting...) and the message is retried.
+* While a handler runs, the event's ``correlation_id`` is bound as the request
+  ID, so log lines, and any events the handler emits, carry the ID of the HTTP
+  request that started the chain.
 """
 
 from __future__ import annotations
@@ -28,10 +33,20 @@ from redis.exceptions import RedisError, ResponseError
 
 from shared.events.envelope import EventEnvelope
 from shared.events.streams import dead_letter
+from shared.utilities.logging_config import request_id_ctx
 
 logger = logging.getLogger(__name__)
 
 EventHandler = Callable[[EventEnvelope], Awaitable[None]]
+
+
+class PermanentEventError(Exception):
+    """Raised by a handler when retrying the event can never succeed.
+
+    Examples: a payload that does not match its contract, or an event about a
+    payment that does not exist. The consumer moves the message to the
+    dead-letter stream for a human to inspect, instead of retrying it forever.
+    """
 
 
 class EventPublisher:
@@ -186,8 +201,12 @@ class StreamConsumer:
         except Exception as exc:
             await self._dead_letter(message_id, fields, f"unparseable event: {exc}")
             return
+        token = request_id_ctx.set(event.correlation_id)
         try:
             await self._handler(event)
+        except PermanentEventError as exc:
+            await self._dead_letter(message_id, fields, f"permanent failure: {exc}")
+            return
         except Exception:
             self.failed += 1
             logger.exception(
@@ -196,9 +215,12 @@ class StreamConsumer:
                     "stream": self.stream,
                     "message_id": message_id,
                     "event_id": str(event.event_id),
+                    "event_type": event.event_type,
                 },
             )
             return
+        finally:
+            request_id_ctx.reset(token)
         await self._redis.xack(self.stream, self.group, message_id)
         self.processed += 1
 

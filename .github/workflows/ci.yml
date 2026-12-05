@@ -46,6 +46,8 @@ jobs:
         run: python scripts/verify_infrastructure.py
       - name: Integration tests
         run: python -m pytest tests/integration -m integration
+      - name: Demo (the project brief's A -> B transfer)
+        run: python scripts/demo_transfer.py
       - name: Container logs
         if: failure()
         run: docker compose logs --no-color
