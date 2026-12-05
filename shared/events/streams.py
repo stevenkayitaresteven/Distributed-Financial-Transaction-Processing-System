@@ -21,6 +21,21 @@ DIAGNOSTICS: Final = f"{PREFIX}.diagnostics"
 ACCOUNTS: Final = f"{PREFIX}.accounts"  # account-service: account.opened
 PAYMENTS: Final = f"{PREFIX}.payments"  # payment-service: payment.created / completed / declined
 LEDGER: Final = f"{PREFIX}.ledger"  # ledger-service: ledger.transaction.posted / rejected
+RISK: Final = f"{PREFIX}.risk"  # risk-service: risk.assessed
+NOTIFICATIONS: Final = f"{PREFIX}.notifications"  # notification-service: notification.sent
+
+# Every business stream, in the order money flows through them (dashboards, event log).
+BUSINESS: Final = (ACCOUNTS, PAYMENTS, RISK, LEDGER, NOTIFICATIONS)
+
+# The single service allowed to write to each stream.
+PRODUCERS: Final[dict[str, str]] = {
+    ACCOUNTS: "account-service",
+    PAYMENTS: "payment-service",
+    RISK: "risk-service",
+    LEDGER: "ledger-service",
+    NOTIFICATIONS: "notification-service",
+    DIAGNOSTICS: "payment-service",
+}
 
 
 def dead_letter(stream: str) -> str:

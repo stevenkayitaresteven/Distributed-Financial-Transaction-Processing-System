@@ -1,4 +1,9 @@
-"""payment.completed / payment.declined -> notify the account holders."""
+"""payment.completed / payment.declined -> notify the account holders.
+
+Each delivered notification is also announced as ``notification.sent`` (through
+the outbox, in the same transaction), so the event log shows the whole journey
+of a payment, ending with the people it concerns being told.
+"""
 
 from __future__ import annotations
 
@@ -8,15 +13,20 @@ import uuid
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from services.notification_service.app import messages
-from services.notification_service.app.models import Notification
+from services.notification_service.app.models import Notification, outbox
+from shared.events import streams
 from shared.events.contracts import (
+    NOTIFICATION_SENT,
     PAYMENT_COMPLETED,
     PAYMENT_DECLINED,
+    NotificationSent,
     PaymentCompleted,
     PaymentDeclined,
+    build_event,
     parse_payload,
 )
 from shared.events.envelope import EventEnvelope
+from shared.events.outbox import add_to_outbox
 from shared.utilities.app_factory import ServiceRuntime
 
 logger = logging.getLogger(__name__)
@@ -53,13 +63,40 @@ async def handle_payment_event(event: EventEnvelope, runtime: ServiceRuntime) ->
             )
             # A redelivered event inserts nothing: nobody is notified twice.
             .on_conflict_do_nothing(index_elements=["event_id", "account_id"])
-            .returning(Notification.account_id, Notification.kind, Notification.message)
+            .returning(
+                Notification.id,
+                Notification.account_id,
+                Notification.kind,
+                Notification.amount,
+                Notification.currency,
+                Notification.message,
+            )
         )
         delivered = inserted.all()
+        for row in delivered:
+            await add_to_outbox(
+                session,
+                outbox,
+                streams.NOTIFICATIONS,
+                build_event(
+                    NOTIFICATION_SENT,
+                    NotificationSent(
+                        notification_id=row.id,
+                        payment_id=payment.payment_id,
+                        account_id=row.account_id,
+                        kind=row.kind,
+                        amount=row.amount,
+                        currency=row.currency,
+                    ),
+                    source=runtime.settings.service_name,
+                ),
+            )
+    if delivered:
+        runtime.notify_outbox()
 
     # Delivery is simulated by a log line in Phase 2; signed webhooks come later.
-    for account_id, kind, message in delivered:
+    for row in delivered:
         logger.info(
             "notification delivered",
-            extra={"account_id": str(account_id), "kind": kind, "text": message},
+            extra={"account_id": str(row.account_id), "kind": row.kind, "text": row.message},
         )
