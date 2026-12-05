@@ -1,0 +1,21 @@
+# Runtime dependencies shared by every Python service.
+# Pinned exactly so every container and every developer venv resolves the same versions.
+
+# Web framework + ASGI server
+fastapi==0.165.1
+uvicorn[standard]==0.55.0
+
+# Validation + configuration
+pydantic==2.14.4
+pydantic-settings==2.16.4
+
+# PostgreSQL: async ORM, async driver, schema migrations
+SQLAlchemy[asyncio]==2.1.10
+asyncpg==0.32.0
+alembic==1.20.1
+
+# Redis (health checks + Redis Streams message broker)
+redis==8.2.0
+
+# Service-to-service HTTP (API gateway -> services)
+httpx==0.29.0

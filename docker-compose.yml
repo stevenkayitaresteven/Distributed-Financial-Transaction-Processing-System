@@ -1,0 +1,179 @@
+# Distributed Financial Transaction Processing System: local stack.
+#
+#   docker compose up --build --wait        # or: make up
+#   python scripts/verify_infrastructure.py # or: make verify
+#
+# Start-up order is enforced with health checks, not sleeps:
+#   postgres + redis healthy -> account-migrate completes -> services healthy -> gateway
+#
+# Only the gateway is meant for clients. Every other host port is bound to
+# 127.0.0.1 for local debugging (each service serves Swagger UI at /docs).
+
+name: dfps
+
+x-python-service: &python-service
+  image: dfps/python-service:${IMAGE_TAG:-dev}
+  build:
+    context: .
+    dockerfile: infrastructure/docker/Dockerfile.python-service
+  restart: unless-stopped
+  healthcheck:
+    # Readiness, not liveness: healthy only when Postgres/Redis/consumers answer.
+    test:
+      - CMD
+      - python
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"
+    interval: 10s
+    timeout: 5s
+    retries: 6
+    start_period: 15s
+    start_interval: 2s
+
+x-common-env: &common-env
+  ENVIRONMENT: ${ENVIRONMENT:-development}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  DIAGNOSTICS_ENABLED: ${DIAGNOSTICS_ENABLED:-true}
+  REDIS_URL: redis://redis:6379/0
+
+# Use URL-safe characters only in POSTGRES_USER / POSTGRES_PASSWORD.
+x-database-url: &database-url postgresql+asyncpg://${POSTGRES_USER:-fintech}:${POSTGRES_PASSWORD:-fintech_dev_password}@postgres:5432/${POSTGRES_DB:-fintech}
+
+x-data-service-env: &data-service-env
+  <<: *common-env
+  DATABASE_URL: *database-url
+
+x-needs-infra: &needs-infra
+  postgres:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fintech}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fintech_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-fintech}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infrastructure/postgres/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    volumes:
+      - redis-data:/data
+      - ./infrastructure/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ---------------------------------------------------------------- migrations
+  # One-shot job: applies Alembic migrations, then exits 0. account-service
+  # starts only after it succeeds, so it never runs against an old schema.
+  account-migrate:
+    <<: *python-service
+    restart: "no"
+    command: ["alembic", "-c", "services/account_service/alembic.ini", "upgrade", "head"]
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+  # ---------------------------------------------------------------- services
+  account-service:
+    <<: *python-service
+    command: ["uvicorn", "services.account_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *data-service-env
+    ports: ["127.0.0.1:8001:8000"]
+    depends_on:
+      <<: *needs-infra
+      account-migrate:
+        condition: service_completed_successfully
+
+  payment-service:
+    <<: *python-service
+    command: ["uvicorn", "services.payment_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *data-service-env
+    ports: ["127.0.0.1:8002:8000"]
+    depends_on: *needs-infra
+
+  ledger-service:
+    <<: *python-service
+    command: ["uvicorn", "services.ledger_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *data-service-env
+    ports: ["127.0.0.1:8003:8000"]
+    depends_on: *needs-infra
+
+  risk-service:
+    <<: *python-service
+    command: ["uvicorn", "services.risk_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *data-service-env
+    ports: ["127.0.0.1:8004:8000"]
+    depends_on: *needs-infra
+
+  settlement-service:
+    <<: *python-service
+    command: ["uvicorn", "services.settlement_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *data-service-env
+    ports: ["127.0.0.1:8005:8000"]
+    depends_on: *needs-infra
+
+  notification-service:
+    <<: *python-service
+    command: ["uvicorn", "services.notification_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *data-service-env
+    ports: ["127.0.0.1:8006:8000"]
+    depends_on: *needs-infra
+
+  api-gateway:
+    <<: *python-service
+    command: ["uvicorn", "services.api_gateway.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *common-env
+      ACCOUNT_SERVICE_URL: http://account-service:8000
+      PAYMENT_SERVICE_URL: http://payment-service:8000
+      LEDGER_SERVICE_URL: http://ledger-service:8000
+      RISK_SERVICE_URL: http://risk-service:8000
+      SETTLEMENT_SERVICE_URL: http://settlement-service:8000
+      NOTIFICATION_SERVICE_URL: http://notification-service:8000
+    # 127.0.0.1 until JWT auth lands in a later phase.
+    ports: ["127.0.0.1:${GATEWAY_PORT:-8000}:8000"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      account-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      ledger-service:
+        condition: service_healthy
+      risk-service:
+        condition: service_healthy
+      settlement-service:
+        condition: service_healthy
+      notification-service:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
