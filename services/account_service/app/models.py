@@ -1,8 +1,9 @@
 """Account Service persistence model (PostgreSQL schema ``accounts``).
 
-Phase 1 stores account identity and lifecycle only. Balances arrive in Phase 2
-and are *derived from double-entry ledger postings*. A balance column that any
-code path can UPDATE is how money silently appears or disappears.
+Accounts hold identity and lifecycle only. There is deliberately no balance
+column: balances belong to the ledger-service, which derives them from
+double-entry postings. A balance column that any code path can UPDATE is how
+money silently appears or disappears.
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from enum import StrEnum
 
 from sqlalchemy import CheckConstraint, DateTime, MetaData, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from shared.events.outbox import define_outbox_table
 
 SCHEMA = "accounts"
 
@@ -58,3 +61,7 @@ class Account(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+# Events this service publishes (account.opened), committed with the account itself.
+outbox = define_outbox_table(Base.metadata)

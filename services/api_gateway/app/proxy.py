@@ -23,7 +23,13 @@ logger = logging.getLogger(__name__)
 # First path segment after /v1/  ->  owning service.
 ROUTE_TABLE: dict[str, str] = {
     "accounts": "account-service",
+    "transfers": "payment-service",
+    "deposits": "payment-service",
+    "payments": "payment-service",
     "diagnostics": "payment-service",
+    "balances": "ledger-service",
+    "ledger": "ledger-service",
+    "notifications": "notification-service",
 }
 
 # Connection-level headers must not be forwarded by a proxy (RFC 9110 section 7.6.1).

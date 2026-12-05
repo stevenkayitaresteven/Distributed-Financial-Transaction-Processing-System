@@ -18,6 +18,14 @@ class AccountCreate(BaseModel):
     currency: CurrencyCode = Field(default="KRW", examples=["KRW"])
 
 
+class AccountStatusUpdate(BaseModel):
+    """Freeze or unfreeze an account. A frozen account can neither send nor receive."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: AccountStatus = Field(examples=["FROZEN"])
+
+
 class AccountRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

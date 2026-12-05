@@ -1,13 +1,19 @@
 """Ledger Service: the double-entry book of record (schema ``ledger``).
 
-Phase 1: infrastructure wiring and a diagnostics consumer on the event bus.
-Next:    immutable journal entries, where every transfer posts a debit and a
-         credit that sum to zero, written in one atomic database transaction.
-         Account balances are derived from these postings.
+Consumes ``payment.created``: authorizes the payment (funds check under row
+locks), then writes the debit, the credit and the reply event in ONE database
+transaction. Account balances are derived from these postings, never stored
+as a mutable number. Also consumes ``account.opened`` to open ledger accounts.
+
+HTTP API is read-only: balances, statements, transactions, trial balance.
 """
 
+from services.ledger_service.app.consumer import handle_account_event, handle_payment_event
+from services.ledger_service.app.models import outbox
+from services.ledger_service.app.routes import balances_router, ledger_router
+from shared.events import streams
 from shared.events.consumers import diagnostics_consumers
-from shared.utilities.app_factory import create_service_app
+from shared.utilities.app_factory import ConsumerSpec, create_service_app
 from shared.utilities.config import load_settings
 
 settings = load_settings(service_name="ledger-service", db_schema="ledger")
@@ -16,5 +22,11 @@ app = create_service_app(
     settings,
     title="Ledger Service",
     description="Double-entry ledger: the immutable record of every financial operation.",
-    consumers=diagnostics_consumers(settings),
+    routers=[balances_router, ledger_router],
+    consumers=[
+        ConsumerSpec(stream=streams.PAYMENTS, handler=handle_payment_event),
+        ConsumerSpec(stream=streams.ACCOUNTS, handler=handle_account_event),
+        *diagnostics_consumers(settings),
+    ],
+    outbox=outbox,
 )

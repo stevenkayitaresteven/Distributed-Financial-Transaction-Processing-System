@@ -72,6 +72,35 @@ def test_unknown_resource_is_404_without_calling_any_service(gateway):
     assert "no route" in response.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("path", "service", "upstream"),
+    [
+        ("/v1/transfers", "payment-service", "http://localhost:8002"),
+        ("/v1/deposits", "payment-service", "http://localhost:8002"),
+        ("/v1/payments/p-1", "payment-service", "http://localhost:8002"),
+        ("/v1/balances/a-1", "ledger-service", "http://localhost:8003"),
+        ("/v1/ledger/trial-balance", "ledger-service", "http://localhost:8003"),
+        ("/v1/notifications?account_id=a-1", "notification-service", "http://localhost:8006"),
+    ],
+)
+def test_phase_2_resources_are_routed_to_their_owner(gateway, path, service, upstream):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["key"] = request.headers.get("idempotency-key")
+        return httpx.Response(200, json={}, headers={"Idempotent-Replayed": "true"})
+
+    use_upstream(handler)
+    response = gateway.get(path, headers={"Idempotency-Key": "key-1"})
+
+    assert response.headers["x-upstream-service"] == service
+    assert seen["url"] == f"{upstream}{path}"
+    # Idempotency headers pass through the gateway in both directions.
+    assert seen["key"] == "key-1"
+    assert response.headers["idempotent-replayed"] == "true"
+
+
 def test_path_traversal_is_rejected(gateway):
     use_upstream(lambda request: httpx.Response(200))
     response = gateway.get("/v1/accounts/%2E%2E/%2E%2E/health/ready")

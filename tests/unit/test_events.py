@@ -4,10 +4,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
-from shared.events.bus import EventPublisher, StreamConsumer
+from shared.events.bus import EventPublisher, PermanentEventError, StreamConsumer
 from shared.events.diagnostics import PING_EVENT_TYPE, receipt_key, record_receipt
 from shared.events.envelope import EventEnvelope
 from shared.events.streams import dead_letter
+from shared.utilities.logging_config import request_id_ctx
 from tests.unit.fakes import FakeRedis
 
 
@@ -89,6 +90,34 @@ async def test_malformed_message_goes_to_dead_letter_stream_and_is_acked():
     assert "unparseable" in fields["dlq_reason"]
     assert redis.acked == [("dfps.test", "g", "7-0")]
     assert consumer.dead_lettered == 1
+
+
+async def test_permanent_handler_failure_is_dead_lettered_not_retried_forever():
+    async def handler(_event):
+        raise PermanentEventError("payment 42 does not exist")
+
+    redis = FakeRedis()
+    consumer = consumer_with(handler, redis)
+    await consumer._process("9-0", make_event().to_stream_fields())
+
+    stream, fields = redis.added[0]
+    assert stream == dead_letter("dfps.test")
+    assert "payment 42 does not exist" in fields["dlq_reason"]
+    assert redis.acked == [("dfps.test", "g", "9-0")]
+    assert consumer.failed == 0 and consumer.dead_lettered == 1
+
+
+async def test_handler_runs_with_the_events_correlation_id_bound():
+    seen = []
+
+    async def handler(_event):
+        seen.append(request_id_ctx.get())
+
+    consumer = consumer_with(handler, FakeRedis())
+    await consumer._process("1-0", make_event(correlation_id="req-7").to_stream_fields())
+
+    assert seen == ["req-7"]
+    assert request_id_ctx.get() is None  # restored afterwards
 
 
 async def test_consumer_health_fails_before_first_poll():

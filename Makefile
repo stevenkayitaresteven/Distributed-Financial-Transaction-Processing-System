@@ -14,7 +14,7 @@ COMPOSE      ?= docker compose
 GATEWAY_PORT ?= 8000
 GATEWAY_URL  ?= http://localhost:$(GATEWAY_PORT)
 
-.PHONY: help venv env up down clean ps logs migrate verify test test-unit test-integration \
+.PHONY: help venv env up down clean ps logs migrate verify demo test test-unit test-integration \
         lint format load psql redis-cli check-venv
 
 help: ## Show this help
@@ -30,7 +30,7 @@ env: ## Create .env from .env.example if it does not exist
 	@test -f .env && echo ".env already exists" || (cp .env.example .env && echo "created .env")
 
 up: ## Build images and start the whole stack in the background
-	$(COMPOSE) up --build --detach --wait
+	$(COMPOSE) up --build --detach --wait --remove-orphans
 
 down: ## Stop the stack (keeps database volumes)
 	$(COMPOSE) down
@@ -44,11 +44,14 @@ ps: ## Show container status and health
 logs: ## Follow logs of all services
 	$(COMPOSE) logs --follow --tail=100
 
-migrate: ## Run database migrations
-	$(COMPOSE) run --rm account-migrate
+migrate: ## Run every service's database migrations
+	$(COMPOSE) run --rm migrate
 
 verify: check-venv ## Check that every infrastructure component communicates correctly
 	$(PY) scripts/verify_infrastructure.py --base-url $(GATEWAY_URL)
+
+demo: check-venv ## Run the brief's example: transfer ₩100,000 from Account A to Account B
+	$(PY) scripts/demo_transfer.py --base-url $(GATEWAY_URL)
 
 test: test-unit ## Run unit tests
 
