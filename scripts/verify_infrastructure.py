@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Verify that every infrastructure component communicates correctly.
+
+Runs against the API gateway (the stack must be up: ``make up``) and checks
+each path through the system:
+
+  1. gateway is alive
+  2. gateway -> every service -> its PostgreSQL schema + Redis (aggregated health)
+  3. each service is pinned to its own schema; Redis persistence (AOF) is on
+  4. gateway -> account-service -> PostgreSQL: write, then read back
+  5. request IDs propagate gateway -> service -> response
+  6. invalid input is rejected (422) and unknown routes return 404
+  7. payment-service -> Redis Streams -> ledger, risk and notification consumer groups
+
+Exit code 0 when everything passes, 1 otherwise. Usage:
+
+    python scripts/verify_infrastructure.py [--base-url http://localhost:8000] [--wait 60]
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import httpx
+
+EXPECTED_SCHEMAS = {
+    "account-service": "accounts",
+    "payment-service": "payments",
+    "ledger-service": "ledger",
+    "risk-service": "risk",
+    "settlement-service": "settlement",
+    "notification-service": "notifications",
+}
+
+if sys.stdout.isatty():
+    GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
+else:  # plain output for CI logs and files
+    GREEN = RED = DIM = BOLD = RESET = ""
+
+
+class CheckFailed(Exception):
+    pass
+
+
+@dataclass
+class Result:
+    name: str
+    passed: bool
+    detail: str
+
+
+def expect(condition: bool, message: str) -> None:
+    if not condition:
+        raise CheckFailed(message)
+
+
+class Verifier:
+    def __init__(self, base_url: str, wait_seconds: float) -> None:
+        self.client = httpx.Client(base_url=base_url, timeout=10.0, trust_env=False)
+        self.wait_seconds = wait_seconds
+        self.results: list[Result] = []
+        self.system: dict | None = None
+
+    def run(self, name: str, check: Callable[[], str]) -> None:
+        try:
+            detail = check()
+            self.results.append(Result(name, True, detail))
+            print(f"  {GREEN}PASS{RESET}  {name} {DIM}{detail}{RESET}")
+        except (CheckFailed, httpx.HTTPError, KeyError, ValueError) as exc:
+            self.results.append(Result(name, False, str(exc)))
+            print(f"  {RED}FAIL{RESET}  {name}\n        {RED}{exc}{RESET}")
+
+    # -- checks -------------------------------------------------------------------
+
+    def gateway_alive(self) -> str:
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            try:
+                response = self.client.get("/health/live")
+                response.raise_for_status()
+                return f"api-gateway v{response.json()['version']}"
+            except httpx.HTTPError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(2)
+
+    def system_health(self) -> str:
+        deadline = time.monotonic() + self.wait_seconds
+        while True:
+            response = self.client.get("/health/system")
+            self.system = response.json()
+            if response.status_code == 200 or time.monotonic() >= deadline:
+                break
+            time.sleep(2)
+
+        lines = []
+        for name, probe in self.system["services"].items():
+            deps = (probe.get("report") or {}).get("dependencies", {})
+            dep_text = ", ".join(
+                f"{dep}={info['status']} ({info['latency_ms']}ms)" for dep, info in deps.items()
+            )
+            marker = GREEN + "ok  " if probe["status"] == "ok" else RED + "DOWN"
+            lines.append(f"        {marker}{RESET} {name:<22} {dep_text or probe.get('error')}")
+        print("\n".join(lines))
+        expect(
+            self.system["status"] == "ok",
+            f"system status is {self.system['status']} (see services above)",
+        )
+        return f"{len(self.system['services'])} services + gateway healthy"
+
+    def schema_isolation(self) -> str:
+        expect(self.system is not None, "system health was not fetched")
+        for service, schema in EXPECTED_SCHEMAS.items():
+            report = self.system["services"][service]["report"]
+            actual = report["dependencies"]["postgres"]["details"]["schema"]
+            expect(actual == schema, f"{service} uses schema {actual!r}, expected {schema!r}")
+        redis = self.system["gateway"]["dependencies"]["redis"]["details"]
+        expect(redis.get("aof_enabled") is True, "Redis append-only persistence is disabled")
+        return f"6 schemas isolated; Redis {redis.get('redis_version')} with AOF on"
+
+    def postgres_roundtrip(self) -> str:
+        owner = f"verify-{uuid.uuid4().hex[:8]}"
+        created = self.client.post("/v1/accounts", json={"owner_name": owner, "currency": "KRW"})
+        expect(created.status_code == 201, f"create returned {created.status_code}: {created.text}")
+        account = created.json()
+        expect(
+            created.headers.get("location") == f"/v1/accounts/{account['id']}",
+            "missing Location header",
+        )
+        fetched = self.client.get(f"/v1/accounts/{account['id']}")
+        expect(fetched.status_code == 200, f"read returned {fetched.status_code}")
+        expect(fetched.json() == account, "read-back does not match what was written")
+        return f"account {account['id']} written and read back"
+
+    def request_id_propagation(self) -> str:
+        request_id = f"verify-{uuid.uuid4().hex}"
+        response = self.client.get("/v1/accounts?limit=1", headers={"X-Request-ID": request_id})
+        expect(response.status_code == 200, f"list returned {response.status_code}")
+        expect(response.headers.get("x-request-id") == request_id, "request ID not echoed")
+        expect(
+            response.headers.get("x-upstream-service") == "account-service",
+            "response did not come from account-service",
+        )
+        return "X-Request-ID echoed through gateway -> account-service"
+
+    def input_validation(self) -> str:
+        bad = self.client.post("/v1/accounts", json={"owner_name": "x", "currency": "XYZ"})
+        expect(bad.status_code == 422, f"invalid currency returned {bad.status_code}, expected 422")
+        missing = self.client.get(f"/v1/accounts/{uuid.uuid4()}")
+        expect(missing.status_code == 404, f"unknown account returned {missing.status_code}")
+        unknown = self.client.get("/v1/no-such-resource")
+        expect(unknown.status_code == 404, f"unknown route returned {unknown.status_code}")
+        return "422 on bad currency, 404 on unknown account and route"
+
+    def event_bus_fanout(self) -> str:
+        published = self.client.post("/v1/diagnostics/events")
+        expect(
+            published.status_code == 202,
+            f"publish returned {published.status_code} (is DIAGNOSTICS_ENABLED=true?)",
+        )
+        event_id = published.json()["event_id"]
+        started = time.monotonic()
+        receipts: dict = {}
+        while time.monotonic() - started < 10:
+            receipts = self.client.get(f"/v1/diagnostics/events/{event_id}").json()
+            if receipts["complete"]:
+                lags = ", ".join(
+                    f"{svc}={info['lag_ms']}ms" for svc, info in receipts["received_by"].items()
+                )
+                return f"consumed by all groups ({lags})"
+            time.sleep(0.2)
+        raise CheckFailed(
+            f"consumers never received event {event_id}: missing {receipts['missing']}"
+        )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--base-url", default="http://localhost:8000")
+    parser.add_argument(
+        "--wait", type=float, default=60.0, help="seconds to wait for the stack to become healthy"
+    )
+    args = parser.parse_args()
+
+    print(f"\n{BOLD}Verifying infrastructure at {args.base_url}{RESET}\n")
+    verifier = Verifier(args.base_url, args.wait)
+    verifier.run("Gateway liveness", verifier.gateway_alive)
+    verifier.run("System health (gateway -> services -> Postgres/Redis)", verifier.system_health)
+    verifier.run("Schema-per-service isolation + Redis durability", verifier.schema_isolation)
+    verifier.run("PostgreSQL write/read via gateway", verifier.postgres_roundtrip)
+    verifier.run("Request ID propagation", verifier.request_id_propagation)
+    verifier.run("Input validation and routing errors", verifier.input_validation)
+    verifier.run("Redis Streams fan-out (payment -> 3 consumers)", verifier.event_bus_fanout)
+
+    failed = [result for result in verifier.results if not result.passed]
+    passed = len(verifier.results) - len(failed)
+    colour = GREEN if not failed else RED
+    print(f"\n{colour}{BOLD}{passed}/{len(verifier.results)} checks passed{RESET}\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
