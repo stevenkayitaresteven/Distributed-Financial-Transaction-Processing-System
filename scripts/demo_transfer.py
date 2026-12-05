@@ -31,11 +31,6 @@ def won(amount: int) -> str:
     return f"₩{amount:,}"
 
 
-def money(minor: int, currency: str) -> str:
-    """KRW has no minor unit; other currencies are shown in minor units with their code."""
-    return won(minor) if currency == "KRW" else f"{minor:,} {currency} (minor units)"
-
-
 class DemoFailed(Exception):
     pass
 
@@ -187,13 +182,18 @@ class Demo:
 
         trial = self.http.get("/v1/ledger/trial-balance").json()
         expect(trial["balanced"], f"the books do not balance: {trial}")
-        totals = ", ".join(
-            f"{c['currency']} debits {money(c['total_debits'], c['currency'])} = "
-            f"credits {money(c['total_credits'], c['currency'])}"
+        # The demo moves KRW, so KRW is shown in full. "balanced" covers every
+        # currency, including assets the exchange mirror holds (BTC, USDT...).
+        parts = [
+            f"KRW debits {won(c['total_debits'])} = credits {won(c['total_credits'])}"
             for c in trial["currencies"]
-        )
+            if c["currency"] == "KRW"
+        ]
+        others = [c["currency"] for c in trial["currencies"] if c["currency"] != "KRW"]
+        if others:
+            parts.append(f"{', '.join(others)} balanced too")
         checked = trial["accounts_checked"]
-        print(f"  {GREEN}✓{RESET} Trial balance: {totals}; {checked} accounts consistent")
+        print(f"  {GREEN}✓{RESET} Trial balance: {'; '.join(parts)}; {checked} accounts consistent")
 
     def _notifications(self, payment_id: str, expected: int) -> list[dict]:
         deadline = time.monotonic() + 10
