@@ -7,14 +7,18 @@ Event-driven architecture.
 An event-driven, microservice platform that moves money safely. You can create accounts,
 initiate payments and transfers, authorize or decline them, process them asynchronously,
 maintain balances, detect fraud, refund, record every operation in a double-entry ledger,
-and reconcile against settlement records.
+and reconcile against settlement records and against external financial infrastructure:
+a Binance Spot account is mirrored, read-only, into the same ledger.
 
-> **Status: Phase 3 (operations dashboard and risk engine).** Money moves end to end
-> (Phase 2): idempotent intake, a double-entry ledger that is the only source of balances,
-> a transactional outbox to Redis Streams, and notifications to both parties. Phase 3 adds
-> a banking operations dashboard (React + TypeScript, updated live over a WebSocket) and
-> `rules-v1`, an explainable risk engine that scores every payment in shadow mode. Next: a
-> PyTorch fraud model, measured against those rules before it may block a payment.
+> **Status: Phase 4 (an exchange as external financial infrastructure).** Money moves end
+> to end (Phase 2: idempotent intake, a double-entry ledger that is the only source of
+> balances, a transactional outbox to Redis Streams) and is watched live (Phase 3: a
+> banking operations dashboard and `rules-v1`, a risk engine in shadow mode). Phase 4 adds
+> `exchange-service`: it mirrors one Binance Spot account into the ledger, read-only, and
+> proves after every sync that the ledger and Binance agree. A trade shows up as balanced
+> postings within seconds, through Binance's user data stream. The Spot Testnet is the
+> default; DFTPS never places an order or moves funds. Next: a PyTorch fraud model,
+> measured against the rules before it may block a payment.
 
 ![The Overview page: customer balances, volume, outcomes, ledger integrity and risk alerts, updated live](docs/screenshots/overview.webp)
 
@@ -29,12 +33,12 @@ and reconcile against settlement records.
                          v
                     API GATEWAY                  :8000  (the only entry point to the services)
                          |
-          +--------------+--------------+
-          |              |              |
-          v              v              v
-    PAYMENT SERVICE  ACCOUNT SERVICE  AUTH SERVICE*
-          |              |              |
-          +--------------+--------------+
+          +--------------+--------------+-----------------+
+          |              |              |                 |
+          v              v              v                 v
+    PAYMENT SERVICE  ACCOUNT SERVICE  AUTH SERVICE*  EXCHANGE SERVICE <--- BINANCE SPOT
+          |              |              |                 |              read-only: REST +
+          +--------------+--------------+-----------------+              user data stream
                          |
                          v
                   MESSAGE BROKER
@@ -67,6 +71,7 @@ and reconcile against settlement records.
 | `risk-service` | 8004 | `risk` | Scores every payment (`rules-v1`, shadow mode), stores the reasons and features; publishes `risk.assessed` |
 | `settlement-service` | 8005 | `settlement` | Settlement and reconciliation (later phase) |
 | `notification-service` | 8006 | `notifications` | Tells both parties what happened; publishes `notification.sent` (webhooks later) |
+| `exchange-service` | 8007 | `exchange` | Mirrors one Binance Spot account into the ledger (read-only), reconciles it, listens to Binance's user data stream |
 
 Every Python service serves interactive API docs at `http://localhost:<port>/docs`.
 
@@ -83,6 +88,7 @@ Every Python service serves interactive API docs at `http://localhost:<port>/doc
 | Frontend | React 19 + TypeScript, Vite, Tailwind CSS 4 | Operations dashboard |
 | Frontend data | TanStack Query, Recharts, Lucide icons | Server state and live invalidation, charts, icons |
 | Web server | nginx (unprivileged image) | Serves the dashboard; proxies the API and the WebSocket |
+| Exchange | Binance Spot REST and WebSocket API (`httpx`, `websockets`), HMAC-SHA256 signing | External venue, mirrored read-only |
 | Testing | Pytest, Vitest, Playwright | Backend, frontend unit and browser end-to-end tests |
 | Later phases | PyTorch, JWT, Prometheus + Grafana | Fraud model, auth, monitoring |
 
@@ -105,30 +111,35 @@ make seed                       # 6. demo accounts and payments for the dashboar
 ```
 
 Then open the dashboard at **http://localhost:3000** (the API docs are at
-http://localhost:8000/docs).
+http://localhost:8000/docs). To see the exchange mirror without a Binance account, start
+the stack with `make up-fake-binance` instead (see [Binance exchange mirror](#binance-exchange-mirror)).
 
-`make verify` output:
+`make verify` output (with `make up-fake-binance`):
 
 ```
   PASS  Gateway liveness api-gateway v0.1.0
-        ok   account-service        postgres=ok (2.56ms), redis=ok (2.03ms), outbox=ok (2.11ms)
-        ok   payment-service        postgres=ok (6.08ms), redis=ok (5.41ms), consumer:dfps.ledger=ok, outbox=ok (5.77ms)
-        ok   ledger-service         postgres=ok (2.44ms), redis=ok (1.8ms), consumer:dfps.payments=ok, consumer:dfps.accounts=ok, consumer:dfps.diagnostics=ok, outbox=ok (2.12ms)
-        ok   risk-service           postgres=ok (10.07ms), redis=ok (8.67ms), consumer:dfps.payments=ok, consumer:dfps.diagnostics=ok, outbox=ok (9.78ms)
-        ok   settlement-service     postgres=ok (1.45ms), redis=ok (1.65ms)
-        ok   notification-service   postgres=ok (4.31ms), redis=ok (3.14ms), consumer:dfps.payments=ok, consumer:dfps.diagnostics=ok
-  PASS  System health (gateway -> services -> Postgres/Redis) 6 services + gateway healthy
-  PASS  Schema-per-service isolation + Redis durability 6 schemas isolated; Redis 7.4.12 with AOF on
-  PASS  PostgreSQL write/read via gateway account 2d4b... written and read back
+        ok   account-service        postgres=ok (5.86ms), redis=ok (5.56ms), outbox=ok (5.52ms)
+        ok   payment-service        postgres=ok (5.06ms), redis=ok (0.85ms), consumer:dfps.ledger=ok, outbox=ok (4.59ms)
+        ok   ledger-service         postgres=ok (5.54ms), redis=ok (7.11ms), consumer:dfps.payments=ok, consumer:dfps.accounts=ok, consumer:dfps.exchange=ok, consumer:dfps.diagnostics=ok, outbox=ok (6.6ms)
+        ok   risk-service           postgres=ok (3.63ms), redis=ok (4.91ms), consumer:dfps.payments=ok, consumer:dfps.diagnostics=ok, outbox=ok (7.9ms)
+        ok   settlement-service     postgres=ok (2.87ms), redis=ok (5.86ms)
+        ok   notification-service   postgres=ok (5.87ms), redis=ok (4.88ms), consumer:dfps.payments=ok, consumer:dfps.diagnostics=ok, outbox=ok (5.84ms)
+        ok   exchange-service       postgres=ok (6.94ms), redis=ok (6.18ms), consumer:dfps.ledger=ok, outbox=ok (5.94ms), binance=ok (0.94ms)
+  PASS  System health (gateway -> services -> Postgres/Redis) 7 services + gateway healthy
+  PASS  Schema-per-service isolation + Redis durability 7 schemas isolated; Redis 7.4.12 with AOF on
+  PASS  PostgreSQL write/read via gateway account 79d4... written and read back
   PASS  Request ID propagation X-Request-ID echoed through gateway -> account-service
   PASS  Input validation and routing errors 422 on bad currency, 404 on unknown account and route
   PASS  Redis Streams fan-out (payment -> 3 consumers) consumed by all groups (~0.7ms each)
-  PASS  Payment flow (outbox -> ledger -> payment -> notification) deposit + transfer completed in 156ms; 2 notified; books balance
+  PASS  Payment flow (outbox -> ledger -> payment -> notification) deposit + transfer completed in 162ms; 2 notified; books balance
   PASS  Risk engine scores the payment (shadow mode) rules-v1: score 0.00 (LOW), recommendation: No action
+  PASS  Exchange mirror (Binance -> ledger, reconciled) Binance testnet: 4 assets reconciled with the ledger, user stream SUBSCRIBED
   PASS  Dashboard (nginx -> gateway, same-origin WebSocket) app shell + API + live WebSocket via http://localhost:3000
 
-10/10 checks passed
+11/11 checks passed
 ```
+
+With Binance off (the default), the exchange check passes as "not configured".
 
 `make demo` output (account and payment IDs shortened):
 
@@ -198,7 +209,8 @@ burst of payouts, an amount far above an account's habit) and three that are dec
 ```
 
 Other targets: `make ps`, `make logs`, `make psql`, `make redis-cli`, `make migrate`,
-`make down`, `make clean` (also deletes volumes). Run `make help` for the list.
+`make exchange-status`, `make exchange-sync`, `make exchange-rebaseline`, `make down`,
+`make clean` (also deletes volumes). Run `make help` for the list.
 
 ### Python virtual environment
 
@@ -237,6 +249,13 @@ docker build --secret id=extra_ca,src=/path/to/ca-bundle.pem \
 docker compose up --no-build --detach --wait
 ```
 
+### Upgrading from Phase 3
+
+`git pull` then `make up`. The `migrate` job creates the `exchange` schema and upgrades the
+ledger (EXTERNAL accounts, external movements with their reference and time); existing
+accounts, payments and ledger history are kept. Binance stays off until you set
+`BINANCE_ENVIRONMENT` in `.env` (copy the Binance section from `.env.example`).
+
 ### Upgrading from Phase 2
 
 `git pull` then `make up`. Compose builds the new `dashboard` image, and the `migrate` job
@@ -264,6 +283,9 @@ removes the old `account-migrate` container, which the `migrate` job replaces.
 | A payment stays `PENDING` | An outbox relay or a consumer is not running. `/health/system` reports each service's `outbox` lag and `consumer:<stream>` checks; then `docker compose logs ledger-service payment-service`. |
 | Dashboard: the top bar says `Live feed reconnecting` | The WebSocket to the gateway dropped; it retries with backoff (1 s up to 15 s) and pages poll in the meantime. `make ps` shows whether `api-gateway` is healthy. |
 | Dashboard pages are empty | The database is new: run `make seed`, or send a payment from the Payments page. |
+| Exchange page: `Mismatch` | Binance's balance changed without a mirrored movement: Earn, Convert, dust, a pair not in `BINANCE_SYMBOLS`, or a testnet reset (restarting the in-memory fake does the same). The difference is shown per asset and never absorbed. Once you accept Binance's balance, `make exchange-rebaseline` (or **Rebaseline** on the page) starts a new mirror. |
+| Exchange page: `Blocked` | On live, the API key can do more than read (trade, transfer or withdraw). Create a new key with only "Enable Reading", put it in `.env` and run `make up`. |
+| Exchange page: `Error` or `Rate limited` | The detail names the cause: usually a wrong key or secret, or the wrong environment for the key (a testnet key on live). When Binance's request weight is used up, DFTPS sends nothing until the `Retry-After` Binance gave, then resumes on its own. |
 | Start over from an empty database | `make clean` (deletes the volumes), then `make up`. |
 
 ## Dashboard
@@ -282,6 +304,8 @@ milliseconds of the money moving.
 | **Payment detail.** One payment across every service | **Ledger.** Σ Debit = Σ Credit, re-checked live |
 | ![Infrastructure: health of every service, PostgreSQL and Redis, gateway traffic and the Redis Streams](docs/screenshots/infrastructure.webp) | ![Event Logs: every event on the bus, filterable, with each request's journey by correlation ID](docs/screenshots/events.webp) |
 | **Infrastructure.** Health, traffic, latency, streams | **Event Logs.** The bus, newest first, searchable |
+| ![Exchange: Binance balances next to the ledger's mirrored wallet accounts, every asset matched, and the trades read from Binance, each posted to the ledger](docs/screenshots/exchange.webp) | ![The ledger journal filtered to exchange postings: each Binance trade and fee as a balanced transaction between the wallet and trading or fee accounts](docs/screenshots/exchange-journal.webp) |
+| **Exchange.** Binance and the ledger, side by side, per asset | **Ledger.** Every Binance trade as balanced postings |
 
 | Section | Page | What it shows |
 |---|---|---|
@@ -290,10 +314,11 @@ milliseconds of the money moving.
 | Transactions | **Payments** | New transfer or deposit (sent with a fresh idempotency key), and every payment, filterable. A payment's page shows its journey across the services, status history, ledger postings, risk assessment and the messages sent |
 | | **Transfers** | Quick transfer, the median time from creation to each stage, and a live tracker of each payment's stages: created, risk scored, ledger, settled, notified |
 | | **Ledger** | The journal with debit and credit columns, every ledger balance, and the trial balance: Σ Debit = Σ Credit per currency |
+| | **Exchange** | The Binance connection: each asset's balance on Binance next to the ledger's mirror and the difference, the user data stream, every trade, deposit and withdrawal read with its ledger status, reconciliation history and sync runs; **Sync now** and **Rebaseline** |
 | Analytics | **Risk Engine** | Assessments per score band, rule hits, outcome by level, and alerts with each rule's reason and a recommendation (`Flag for manual review` for high risk) |
 | | **Analytics** | Outcomes over time, completed value, settlement latency percentiles, amount distribution, mix of transfers and deposits, most active accounts |
 | | **Reports** | Daily and monthly volume, outcome ratios, settlement latency, and the reconciliation of completed payments against posted ledger transactions; every table exports to CSV |
-| System | **Infrastructure** | Health and an hour of availability for the gateway, six services, PostgreSQL and Redis; requests, errors and p95 latency per service; each Redis stream with its consumer groups' lag and pending messages |
+| System | **Infrastructure** | Health and an hour of availability for the gateway, seven services, PostgreSQL and Redis; requests, errors and p95 latency per service; each Redis stream with its consumer groups' lag and pending messages |
 | | **Event Logs** | Every event on the bus, newest first, filtered by stream, type, payment, account or correlation ID |
 | | **Settings** | Live updates on or off, the fallback refresh interval and the default currency; kept in this browser only |
 
@@ -361,6 +386,127 @@ the training set for the PyTorch model that comes next.
 
 ---
 
+## Binance exchange mirror
+
+`exchange-service` connects DFTPS to its first piece of external financial
+infrastructure: one Binance Spot account. It reads the account, posts every movement to
+the double-entry ledger, and proves after every sync that the ledger and Binance agree.
+It **only reads**. There is no code path that places an order, transfers or withdraws,
+and on live it refuses to use a key that could.
+
+```
+BINANCE SPOT  (the Spot Testnet by default)
+  REST  /api/v3/account, /api/v3/myTrades              every 60 s, and on demand
+  SAPI  apiRestrictions, deposit and withdraw history     live only
+  WS    userDataStream.subscribe.signature              a doorbell: "something changed"
+     |
+     v
+EXCHANGE SERVICE  (schema exchange)
+  1. key check (live): a key that can trade, transfer or withdraw -> BLOCKED, nothing read
+  2. snapshot every balance; the first snapshot becomes the opening balance
+  3. new trades (a fromId cursor per symbol); on live, deposits and withdrawals
+  4. ONE database transaction: the records + outbox events
+  5. reconcile: Binance's snapshot against the ledger's wallet accounts
+     |
+     |  dfps.exchange   exchange.opening_balance.recorded, exchange.trade.executed,
+     |                  exchange.deposit.credited, exchange.withdrawal.completed
+     v
+LEDGER SERVICE    one balanced transaction per asset and reason, with a unique reference
+     |
+     |  dfps.ledger     ledger.external.posted
+     v
+EXCHANGE SERVICE  marks the record POSTED; the Exchange page refreshes
+```
+
+**How the ledger holds it.** Each connection (one API key, one Binance account) gets,
+per asset, a **wallet** account (kind `EXTERNAL`) whose balance must equal what Binance
+reports, and a contra account (kind `SYSTEM`) for each reason a balance changes: opening
+balance, transfers in and out, trading, and fees. Every crypto asset has 8 decimals in
+integer minor units (1 BTC = 100,000,000); an amount with more precision is flagged
+`UNREPRESENTABLE`, never rounded. Buying 1.2 ETH at 3,125.40 USDT with a 0.0012 ETH fee
+posts three balanced transactions:
+
+| Ledger transaction | Debit | Credit |
+|---|---|---|
+| `EXCHANGE_TRADE` 1.20000000 ETH | trading · ETH | wallet · ETH |
+| `EXCHANGE_TRADE` 3,750.48000000 USDT | wallet · USDT | trading · USDT |
+| `EXCHANGE_FEE` 0.00120000 ETH | wallet · ETH | fees · ETH |
+
+**Reconciliation.** After every sync, per asset:
+`expected = ledger wallet balance + movements still queued for the ledger - withdrawals in flight`,
+compared with Binance's free + locked balance. A first difference is `CHECKING` (the
+snapshot and the history are two reads, and something can land between them); it
+becomes `MISMATCH` only when newer evidence still disagrees. A difference is reported,
+never absorbed: there is no adjusting entry. **Rebaseline** retires the mirror and opens a
+new one from Binance's current balances; the old accounts and their history stay in the
+ledger.
+
+**Modes** (`BINANCE_ENVIRONMENT` in `.env`):
+
+| Mode | What it does |
+|---|---|
+| `off` (default) | The service runs and reports "not configured"; nothing is sent to Binance |
+| `testnet` | The Binance Spot Testnet (testnet.binance.vision): play money. Balances and trades are mirrored; the testnet has no deposits or withdrawals |
+| `live` | Your real account, with a **read-only key**. Before every sync DFTPS reads the key's permissions (`apiRestrictions`); a key that can trade (spot, margin, futures, options), transfer or withdraw blocks the connection until it is replaced. Permissions are checked every time because they can be changed on Binance's website at any moment |
+
+The key and secret are read from `.env` (which git ignores) and held as secrets: never
+logged, never returned by the API, never stored. The database and the dashboard show
+only a fingerprint, the first 16 hex digits of the key's SHA-256.
+
+**Try it without a Binance account.** `tests/support/fake_binance.py` is an offline
+Binance: the REST endpoints and the WebSocket API that DFTPS uses, with the same HMAC
+signature check, timestamp window, request-weight headers and key permissions.
+
+```bash
+make up-fake-binance            # the stack, with exchange-service on the fake Binance
+```
+
+Open http://localhost:3000/exchange, then make something happen:
+
+```bash
+curl -s -X POST localhost:9000/fake/trade -H 'content-type: application/json' \
+     -d '{"symbol": "ETHUSDT", "side": "BUY", "qty": "0.5", "price": "3000", "commission": "0.0005", "commission_asset": "ETH"}'
+```
+
+Within seconds the trade is on the Exchange page, posted and reconciled. `/fake/adjust`
+changes a balance behind DFTPS's back (a mismatch). `FAKE_BINANCE_MODE=live make
+up-fake-binance` adds deposits, withdrawals and the key-permission check (`/fake/deposit`,
+`/fake/withdraw`, `/fake/permissions`; all at http://localhost:9000/docs). The fake keeps
+its account in memory, so restarting its container is a "testnet reset".
+
+**Connect the Binance Spot Testnet.**
+
+1. Log in at https://testnet.binance.vision with GitHub and choose "Generate HMAC_SHA256 Key".
+2. In `.env`: `BINANCE_ENVIRONMENT=testnet`, `BINANCE_API_KEY=...`, `BINANCE_API_SECRET=...`
+   (never paste them anywhere else).
+3. `make up`, then `make exchange-status`.
+
+For `live`, create a new key on Binance with only "Enable Reading" ticked and restrict it
+to your IP address.
+
+**Korea.** Binance is not a virtual asset service provider registered with Korea's
+Financial Intelligence Unit (KoFIU). Do not use DFTPS to offer Binance-backed services
+to anyone in Korea. Mirroring your own account read-only is your own decision, and no
+Korean investor protection covers funds held on Binance. For a Korean deployment the next
+adapter is a registered exchange such as Upbit (KRW through K Bank): the ledger accounts,
+events (each carries a `venue`) and reconciliation are not specific to Binance.
+
+**Known limitations.**
+
+- Activity DFTPS does not mirror changes Binance's balance without a ledger entry, so it
+  shows up as a mismatch: Simple Earn, Convert, dust conversion, staking, transfers to
+  the Funding or Futures wallets, and trades on pairs outside `BINANCE_SYMBOLS`. That is
+  deliberate. Rebaseline once you accept the new balance.
+- The testnet is reset from time to time. Afterwards every asset is a mismatch until you
+  rebaseline.
+- Deposits and withdrawals are mirrored on live only: the testnet has no wallet (SAPI)
+  endpoints.
+- Deposit and withdrawal history is read once a minute (Binance weighs those endpoints
+  heavily), or right away when the user data stream reports a balance change.
+- One Binance account per stack, Spot wallet only.
+
+---
+
 ## How a transfer works
 
 ```
@@ -422,9 +568,9 @@ safe:
 | GET | `/v1/payments?account_id=&status=&kind=&limit=&offset=` | List payments, newest first |
 | GET | `/v1/payments/stats?window_hours=&bucket=` | Totals, volume per `minute`/`hour`/`day`, latency percentiles, decline reasons, amount distribution, most active accounts |
 | GET | `/v1/balances/{account_id}` | Current balance, derived from the ledger, with the posting it comes from |
-| GET | `/v1/balances?account_id=&kind=&currency=&limit=&offset=` | Many balances at once (repeat `account_id`); `kind=CUSTOMER` or `SYSTEM` |
+| GET | `/v1/balances?account_id=&kind=&currency=&limit=&offset=` | Many balances at once (repeat `account_id`); `kind=CUSTOMER`, `SYSTEM` or `EXTERNAL` (exchange wallets) |
 | GET | `/v1/ledger/accounts/{account_id}/postings?limit=&offset=` | Statement: postings, newest first, with `balance_after` |
-| GET | `/v1/ledger/transactions?account_id=&payment_id=&status=&kind=&limit=&offset=` | The journal: transactions with their postings, newest first |
+| GET | `/v1/ledger/transactions?account_id=&payment_id=&status=&kind=&limit=&offset=` | The journal: transactions with their postings, newest first; `kind` (repeatable) includes `EXCHANGE_OPENING`, `EXCHANGE_TRADE`, `EXCHANGE_FEE`, `EXCHANGE_DEPOSIT` and `EXCHANGE_WITHDRAWAL` |
 | GET | `/v1/ledger/transactions/{id}` | A ledger transaction and its postings |
 | GET | `/v1/ledger/summary` | Decided transactions per currency, kind and status: what reconciliation compares payments against |
 | GET | `/v1/ledger/trial-balance` | Debits = credits per currency, and every running balance re-checked |
@@ -438,12 +584,21 @@ safe:
 | GET | `/v1/system/metrics` | Requests, errors and latency per service, in 10-second buckets over 15 minutes |
 | GET | `/v1/system/streams` | Every Redis stream with its length and each consumer group's lag and pending count |
 | GET | `/v1/system/availability` | An hour of health probes (every 10 s) for every service, PostgreSQL and Redis |
+| GET | `/v1/exchange/status` | The Binance connection, last sync, user data stream, and the latest reconciliation with one line per asset; setup guidance when off |
+| GET | `/v1/exchange/balances` | Binance's balances (exact decimals and minor units), each with its ledger account and reconciliation status |
+| GET | `/v1/exchange/trades?symbol=&ledger_status=&connection_id=&limit=&offset=` | Trades read from Binance, with their ledger status |
+| GET | `/v1/exchange/deposits?connection_id=&limit=&offset=` | Deposits read from Binance (live) |
+| GET | `/v1/exchange/withdrawals?connection_id=&limit=&offset=` | Withdrawals read from Binance (live), including those still in flight |
+| GET | `/v1/exchange/reconciliation?connection_id=&limit=&offset=` | Reconciliation runs, newest first |
+| GET | `/v1/exchange/sync-runs?connection_id=&limit=&offset=` | Sync runs: trigger, outcome, records read, request weight used |
+| POST | `/v1/exchange/sync` | Sync now (202) |
+| POST | `/v1/exchange/rebaseline?confirm=true` | Retire the current mirror; the next sync takes a new opening balance (422 without `confirm=true`) |
 | POST | `/v1/diagnostics/events` | Publish a test event (dev only, `DIAGNOSTICS_ENABLED=true`) |
 | GET | `/v1/diagnostics/events/{id}` | Which consumer groups processed it |
 
 Amounts are integers in the currency's minor unit (KRW has none, so `100000` is
 ₩100,000; `1234` USD is $12.34), strictly positive, at most 10^15. Strings and decimals
-are rejected.
+are rejected. Crypto assets in the ledger have 8 decimals: `100000000` BTC is 1 BTC.
 
 `POST /v1/transfers` and `POST /v1/deposits` answer:
 
@@ -465,6 +620,19 @@ through every event as its `correlation_id`.
 ---
 
 ## Design decisions
+
+### Phase 4: an exchange as external financial infrastructure
+
+| Decision | Why |
+|---|---|
+| **Mirror, never act** | The service has no order, transfer or withdrawal code at all, and on live it checks the key's permissions before every sync. A bug, or a stolen database, cannot move money on Binance. |
+| **The Spot Testnet is the default; live needs a read-only key** | Everything can be tried with play money. On live, a key that can do more than read is refused, not just warned about. |
+| **The opening balance is a posting, with a cutoff** | The first snapshot is posted as `EXCHANGE_OPENING`, and its `updateTime` is the cutoff: only activity after it is posted, so no trade is counted in both. On live, wallet history is read before and after the snapshot, and if anything moved in between, the opening is retried at the next sync. |
+| **Exchange-service never writes the ledger** | It publishes events through its outbox; the ledger posts each movement under a unique `reference` (`binance:<connection>:trade:<symbol>:<trade id>:...`, one per leg), so a redelivered event or a trade read twice cannot post twice, and replies `ledger.external.posted`. |
+| **Differences are reported, never absorbed** | No automatic adjusting entry, ever. A difference is `CHECKING` until newer evidence confirms it, and the evidence is as old as the older of the balance snapshot and the wallet history, so a deposit that lands between the two reads is not a false alarm. |
+| **The user data stream is a doorbell, not a source** | A WebSocket event only says "something changed"; the sync then reads REST, the one source of truth. A dropped or duplicated WebSocket message cannot corrupt the books, and the scheduled sync covers a dead socket. The dashboard's live feed works the same way. |
+| **A connection per key; rebaseline instead of edit** | Ledger account IDs are derived (uuid5) from the connection, asset and role, so both services agree without asking each other. A rebaseline retires a connection and opens new accounts; the ledger stays append-only and the old mirror stays auditable. |
+| **A fake Binance for tests and demos** | It checks signatures, timestamps and key permissions like Binance does, so CI runs the whole flow offline and no test ever touches a real account. |
 
 ### Phase 3: watching money move
 
@@ -527,10 +695,11 @@ crashing after debiting Account A but before crediting Account B.
 │   ├── ledger_service/         double-entry book, balances, statements, trial balance
 │   ├── risk_service/           rules-v1 risk scoring in shadow mode, assessments API
 │   ├── settlement_service/
-│   └── notification_service/   messages to both parties of a payment
+│   ├── notification_service/   messages to both parties of a payment
+│   └── exchange_service/       Binance mirror: client, sync engine, user data stream, reconciliation
 │   (each service with a database: app/models.py + migrations/ with its own Alembic history)
 ├── shared/
-│   ├── schemas/                health contracts, currency rules, Amount type
+│   ├── schemas/                health contracts, currency rules, Amount type, exchange ledger account IDs
 │   ├── events/                 envelope, contracts, outbox relay, Redis Streams consumer
 │   └── utilities/              config, database, redis, logging, health, app factory, migrations
 ├── infrastructure/
@@ -542,9 +711,11 @@ crashing after debiting Account A but before crediting Account B.
 ├── tests/
 │   ├── unit/                   no infrastructure needed
 │   ├── integration/            run against the live stack
+│   ├── support/                an offline fake Binance (REST + WebSocket API)
 │   └── load/                   async load generator
 ├── scripts/                    setup_venv.sh, verify_infrastructure.py, demo_transfer.py, seed_demo_data.py
 ├── docker-compose.yml
+├── docker-compose.fake-binance.yml   the stack on the fake Binance (make up-fake-binance, CI)
 ├── .env.example
 ├── requirements.txt            runtime (pinned)
 └── requirements-dev.txt        + pytest, ruff
@@ -559,12 +730,12 @@ lifecycle, outbox relay and event consumers.
 ## Testing
 
 ```bash
-make test-unit          # 146 tests, no Docker required
-make dashboard-check    # dashboard: typecheck, 31 Vitest tests, production build
-make up                 # then:
-make test-integration   # 38 tests against the live stack
-make verify             # end-to-end infrastructure check (10 checks)
-make e2e                # 6 Playwright tests drive the dashboard in Chromium
+make test-unit          # 193 tests, no Docker required
+make dashboard-check    # dashboard: typecheck, 35 Vitest tests, production build
+make up-fake-binance    # then (make up works too; the exchange tests skip without the fake):
+make test-integration   # 41 tests against the live stack
+make verify             # end-to-end infrastructure check (11 checks)
+make e2e                # 7 Playwright tests drive the dashboard in Chromium
 make demo               # the brief's example, with safety checks
 make load               # small load test through the gateway
 make lint
@@ -584,6 +755,13 @@ What the integration suite proves:
   transaction, commit an unbalanced transaction, or decide a payment twice.
 - **The event bus**: per-group fan-out, retry after a handler failure, takeover of a
   crashed instance's message, and dead-lettering.
+- **The Binance mirror**, against the fake: the opening balance lands in the ledger's
+  wallet accounts; a trade (0.5 ETH for 1,500 USDT, fee 0.0005 ETH) posts exactly three
+  balanced transactions and reconciles; a balance changed behind DFTPS's back is a
+  `MISMATCH` of exactly that amount, never absorbed, until a rebaseline. Unit tests cover
+  request signing (against Binance's documented example), key permissions, rate limits
+  and clock drift, minor-unit conversion, each record's postings, the user data stream,
+  and every reconciliation state.
 - **What the dashboard reads**: one transfer's journey through every service under a
   single correlation ID, the event log's filters and cursor, the live WebSocket
   delivering `payment.created` and `payment.completed`, statistics counting the new
@@ -591,12 +769,13 @@ What the integration suite proves:
   completes), and every operational report.
 
 The browser tests send a transfer from the Transfers page and follow it to `Completed`
-and a balanced ledger entry, see a transfer larger than the balance declined, and open
-every page with no console errors.
+and a balanced ledger entry, see a transfer larger than the balance declined, check the
+Exchange page's reconciliation and Sync now, and open every page with no console errors.
 
 Integration tests skip themselves when the stack is not running. CI runs lint and the
-unit tests, checks and builds the dashboard, then starts the whole stack and runs
-`verify`, the integration tests, the demo and the browser tests.
+unit tests, checks and builds the dashboard, then starts the whole stack on the fake
+Binance and runs `verify`, the integration tests, the demo and the browser tests. No test
+talks to the real Binance.
 
 ---
 
@@ -610,6 +789,11 @@ served inside `risk-service` under a latency budget and runs in shadow mode besi
 at a fixed false-positive rate) before either may block a payment. Then risk moves in
 front of the ledger, adding `PENDING -> AUTHORIZED` and a `RISK` decline reason to the
 state machine.
+
+**Next for the exchange: an Upbit adapter.** Upbit is a virtual asset service provider
+registered in Korea, with KRW through K Bank. It plugs into the same ledger accounts,
+events and reconciliation, and makes KRW, the ledger's home currency, part of the
+mirrored books.
 
 **Later phases:** refunds (as reversing ledger transactions, never edits), settlement
 batches and reconciliation with external banks, signed (HMAC) webhooks, JWT auth and rate
