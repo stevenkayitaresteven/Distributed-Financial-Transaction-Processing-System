@@ -1,0 +1,117 @@
+@import "tailwindcss";
+
+/*
+ * DFTPS design tokens. Dark only: an operations console is read for hours.
+ *
+ * Surfaces step up from the page plane to cards to raised controls. Text inks
+ * clear WCAG AA (4.5:1) on every surface. Series colors are the dataviz
+ * reference palette's dark steps, validated as a set against the card surface
+ * (#111b2e): lightness band, chroma floor, CVD separation, contrast >= 3:1.
+ * Status colors carry reserved meaning and always ship with an icon + label.
+ */
+@theme {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* Surfaces */
+  --color-page: #0a1120;
+  --color-surface: #111b2e;
+  --color-raised: #16233a;
+  --color-hover: #1a2944;
+  --color-line: #1e2a40; /* hairline borders and chart gridlines */
+  --color-line-strong: #2b3a55; /* axes, input borders */
+
+  /* Text inks */
+  --color-ink: #e6edf7;
+  --color-ink-2: #94a3b8;
+  --color-ink-3: #7c8aa0;
+
+  /* Brand: electric blue */
+  --color-accent: #338ced;
+  --color-accent-strong: #2370cd;
+  --color-accent-hover: #1b64be;
+  --color-link: #6aabf1;
+
+  /* Status (fills / text on dark) */
+  --color-good: #0aac23;
+  --color-good-ink: #53c556;
+  --color-warn: #fbb315;
+  --color-serious: #f18a59;
+  --color-critical: #dc3c3d;
+  --color-critical-ink: #f07373;
+
+  /* Categorical series, fixed order (never cycled) */
+  --color-s1: #338ced;
+  --color-s2: #e76624;
+  --color-s3: #00a888;
+  --color-s4: #d28e05;
+  --color-s5: #e24d8b;
+  --color-s6: #0aac23;
+  --color-s7: #9887ef;
+  --color-s8: #eb6263;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background: var(--color-page);
+  }
+
+  body {
+    @apply bg-page font-sans text-sm text-ink antialiased;
+    font-feature-settings: "cv11", "ss01";
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-accent) 35%, transparent);
+  }
+
+  /* Hairline scrollbars that stay out of the way. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+}
+
+@layer components {
+  /* Numbers that align in columns (tables, axis ticks); never on hero figures. */
+  .num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .label-caps {
+    @apply text-[11px] font-semibold tracking-[0.08em] text-ink-3 uppercase;
+  }
+
+  .input {
+    @apply h-9 w-full rounded-md border border-line-strong bg-raised px-3 text-sm text-ink placeholder:text-ink-3 transition-colors outline-none hover:border-ink-3 focus:border-accent;
+  }
+
+  .recharts-surface:focus {
+    outline: none;
+  }
+}
+
+/* A new row arriving through the live feed. */
+@keyframes flash {
+  from {
+    background-color: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
