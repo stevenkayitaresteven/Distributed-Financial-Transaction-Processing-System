@@ -23,6 +23,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from shared.events.outbox import define_outbox_table
+
 SCHEMA = "notifications"
 
 NAMING_CONVENTION = {
@@ -66,3 +68,7 @@ class Notification(Base):
     balance_after: Mapped[int | None] = mapped_column(BigInteger)
     message: Mapped[str] = mapped_column(String(500))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# notification.sent events, published to dfps.notifications (migration 0002).
+outbox = define_outbox_table(Base.metadata)

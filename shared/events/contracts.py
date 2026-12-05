@@ -11,7 +11,12 @@ The happy path of a transfer, one arrow per event:
 
     payment-service --payment.created-----------> ledger-service
     ledger-service  --ledger.transaction.posted--> payment-service
-    payment-service --payment.completed---------> notification-service (later: risk)
+    payment-service --payment.completed---------> notification-service, risk-service
+    notification-service --notification.sent----> (observers: event log, later webhooks)
+
+In parallel, risk-service scores every payment.created and publishes
+risk.assessed. In shadow mode (Phase 3a) that score is recorded and shown, but
+it never blocks a payment.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ PAYMENT_COMPLETED = "payment.completed"
 PAYMENT_DECLINED = "payment.declined"
 LEDGER_TRANSACTION_POSTED = "ledger.transaction.posted"
 LEDGER_TRANSACTION_REJECTED = "ledger.transaction.rejected"
+RISK_ASSESSED = "risk.assessed"
+NOTIFICATION_SENT = "notification.sent"
 
 
 class PaymentKind(StrEnum):
@@ -113,6 +120,31 @@ class PaymentCompleted(PaymentOutcome):
 class PaymentDeclined(PaymentOutcome):
     reason: DeclineReason
     detail: str
+
+
+class RiskLevel(StrEnum):
+    LOW = "LOW"
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+class RiskAssessed(_Contract):
+    payment_id: UUID
+    score: float  # 0..1
+    level: RiskLevel
+    rules: list[str]  # codes of the rules that fired, strongest first
+    recommendation: str
+    model_version: str
+    shadow_mode: bool  # True: recorded only; the payment was not held or blocked
+
+
+class NotificationSent(_Contract):
+    notification_id: UUID
+    payment_id: UUID
+    account_id: UUID
+    kind: str
+    amount: int
+    currency: str
 
 
 # -- helpers ------------------------------------------------------------------------

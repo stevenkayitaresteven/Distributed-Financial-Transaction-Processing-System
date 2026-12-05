@@ -39,5 +39,6 @@ class AccountRead(BaseModel):
 
 class AccountPage(BaseModel):
     items: list[AccountRead]
+    total: int  # matching the filters, across all pages
     limit: int
     offset: int

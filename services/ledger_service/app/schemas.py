@@ -20,6 +20,27 @@ class BalanceRead(BaseModel):
     as_of: datetime | None  # time of the newest posting; None before the first one
 
 
+class CurrencyHoldings(BaseModel):
+    """Money held for customers in one currency, and where it came from.
+
+    Deposits are the only way money enters the system, so customer funds always
+    equal net external funding: one more consequence of double entry.
+    """
+
+    currency: str
+    customer_balance: int
+    customer_accounts: int
+    external_funding: int  # net deposits: minus the SYSTEM funding account's balance
+
+
+class BalancePage(BaseModel):
+    items: list[BalanceRead]
+    totals: list[CurrencyHoldings]  # across all accounts, not only this page
+    total: int
+    limit: int
+    offset: int
+
+
 class PostingRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -58,6 +79,28 @@ class TransactionRead(BaseModel):
     reject_detail: str | None
     created_at: datetime
     postings: list[PostingRead]
+
+
+class TransactionPage(BaseModel):
+    items: list[TransactionRead]  # newest first, each with its postings
+    total: int
+    limit: int
+    offset: int
+
+
+class LedgerSummaryRow(BaseModel):
+    currency: str
+    kind: PaymentKind
+    status: TransactionStatus
+    transactions: int
+    amount: int
+
+
+class LedgerSummary(BaseModel):
+    """Counts and amounts per (currency, kind, status), for reconciliation
+    against payment-service."""
+
+    items: list[LedgerSummaryRow]
 
 
 class CurrencyTotals(BaseModel):

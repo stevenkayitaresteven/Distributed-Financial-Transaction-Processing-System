@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select
+from sqlalchemy import String, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.account_service.app.models import Account, AccountStatus, outbox
@@ -86,13 +86,41 @@ async def update_account_status(
 
 @router.get("", response_model=AccountPage)
 async def list_accounts(
+    q: str | None = Query(
+        default=None, max_length=200, description="Owner name contains, or account ID prefix"
+    ),
+    account_status: AccountStatus | None = Query(default=None, alias="status"),
+    currency: str | None = Query(default=None, min_length=3, max_length=3),
+    newest_first: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     session: AsyncSession = Depends(get_session),
 ) -> AccountPage:
-    rows = await session.scalars(
-        select(Account).order_by(Account.created_at, Account.id).limit(limit).offset(offset)
+    query = select(Account)
+    if q and q.strip():
+        term = q.strip()
+        escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.where(
+            or_(
+                Account.owner_name.ilike(f"%{escaped}%", escape="\\"),
+                func.cast(Account.id, String).like(f"{escaped.lower()}%", escape="\\"),
+            )
+        )
+    if account_status is not None:
+        query = query.where(Account.status == account_status.value)
+    if currency is not None:
+        query = query.where(Account.currency == currency.upper())
+
+    total = await session.scalar(select(func.count()).select_from(query.subquery()))
+    order = (
+        (Account.created_at.desc(), Account.id.desc())
+        if newest_first
+        else (Account.created_at, Account.id)
     )
+    rows = await session.scalars(query.order_by(*order).limit(limit).offset(offset))
     return AccountPage(
-        items=[AccountRead.model_validate(row) for row in rows], limit=limit, offset=offset
+        items=[AccountRead.model_validate(row) for row in rows],
+        total=total or 0,
+        limit=limit,
+        offset=offset,
     )

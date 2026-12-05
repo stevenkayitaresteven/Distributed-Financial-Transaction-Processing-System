@@ -75,3 +75,69 @@ class PaymentPage(BaseModel):
     items: list[PaymentRead]
     limit: int
     offset: int
+
+
+# -- statistics (GET /v1/payments/stats) ---------------------------------------------
+
+
+class StatusTotal(BaseModel):
+    status: PaymentStatus
+    kind: PaymentKind
+    currency: str
+    payments: int
+    amount: int
+
+
+class SeriesPoint(BaseModel):
+    bucket_start: datetime  # UTC
+    payments: int = 0
+    completed: int = 0
+    declined: int = 0
+    pending: int = 0
+    transfers: int = 0
+    deposits: int = 0
+    completed_amount: dict[str, int] = Field(default_factory=dict)  # currency -> minor units
+    latency_p50_ms: float | None = None
+    latency_p95_ms: float | None = None
+
+
+class LatencySummary(BaseModel):
+    """Time from a payment's creation until the ledger's decision was applied."""
+
+    samples: int
+    p50_ms: float | None
+    p95_ms: float | None
+    p99_ms: float | None
+    max_ms: float | None
+
+
+class DeclineReasonCount(BaseModel):
+    reason: str
+    payments: int
+
+
+class AccountActivity(BaseModel):
+    account_id: UUID
+    currency: str
+    payments: int  # completed payments where the account sent or received
+    amount: int
+
+
+class AmountBand(BaseModel):
+    currency: str
+    magnitude: int  # amounts in [10^magnitude, 10^(magnitude+1)) minor units
+    payments: int
+
+
+class PaymentStats(BaseModel):
+    generated_at: datetime
+    window_start: datetime
+    window_end: datetime
+    bucket: str
+    totals: list[StatusTotal]  # all time
+    window_totals: list[StatusTotal]
+    series: list[SeriesPoint]  # every bucket in the window, oldest first, gaps filled
+    latency: LatencySummary
+    decline_reasons: list[DeclineReasonCount]
+    top_accounts: list[AccountActivity]
+    amount_histogram: list[AmountBand]

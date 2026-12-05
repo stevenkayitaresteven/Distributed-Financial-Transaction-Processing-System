@@ -6,8 +6,9 @@
 # Start-up order is enforced with health checks, not sleeps:
 #   postgres + redis healthy -> migrate completes -> services healthy -> gateway
 #
-# Only the gateway is meant for clients. Every other host port is bound to
-# 127.0.0.1 for local debugging (each service serves Swagger UI at /docs).
+# Only the gateway (API) and the dashboard (operations console) are meant for
+# clients. Every host port is bound to 127.0.0.1; the services' own ports are
+# there for local debugging (each serves Swagger UI at /docs).
 
 name: dfps
 
@@ -133,7 +134,7 @@ services:
     command: ["uvicorn", "services.risk_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
     ports: ["127.0.0.1:8004:8000"]
-    depends_on: *needs-infra
+    depends_on: *needs-schema
 
   settlement-service:
     <<: *python-service
@@ -176,6 +177,21 @@ services:
       settlement-service:
         condition: service_healthy
       notification-service:
+        condition: service_healthy
+
+  # ------------------------------------------------------------------- dashboard
+  dashboard:
+    image: dfps/dashboard:${IMAGE_TAG:-dev}
+    build:
+      context: frontend/dashboard
+    restart: unless-stopped
+    environment:
+      DFTPS_GATEWAY_URL: http://api-gateway:8000
+    # The operations console: http://localhost:3000. Bound to 127.0.0.1 because
+    # it can create payments and there is no login until JWT auth lands.
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-3000}:8080"]
+    depends_on:
+      api-gateway:
         condition: service_healthy
 
 volumes:

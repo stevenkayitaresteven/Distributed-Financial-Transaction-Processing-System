@@ -13,15 +13,21 @@ each path through the system:
   7. payment-service -> Redis Streams -> ledger, risk and notification consumer groups
   8. a payment through the transactional outbox: payment -> ledger -> payment ->
      notification, with balances and the trial balance checked
+  9. risk-service scored that payment (rules engine, shadow mode)
+ 10. the dashboard: nginx serves the app and proxies the gateway, the live
+     WebSocket included (skip with --skip-dashboard)
 
 Exit code 0 when everything passes, 1 otherwise. Usage:
 
     python scripts/verify_infrastructure.py [--base-url http://localhost:8000] [--wait 60]
+        [--dashboard-url http://localhost:3000 | --skip-dashboard]
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import sys
 import time
 import uuid
@@ -29,6 +35,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect
 
 EXPECTED_SCHEMAS = {
     "account-service": "accounts",
@@ -62,18 +70,27 @@ def expect(condition: bool, message: str) -> None:
 
 
 class Verifier:
-    def __init__(self, base_url: str, wait_seconds: float) -> None:
+    def __init__(self, base_url: str, wait_seconds: float, dashboard_url: str) -> None:
         self.client = httpx.Client(base_url=base_url, timeout=10.0, trust_env=False)
+        self.dashboard = httpx.Client(base_url=dashboard_url, timeout=10.0, trust_env=False)
         self.wait_seconds = wait_seconds
         self.results: list[Result] = []
         self.system: dict | None = None
+        self.transfer_id: str | None = None
 
     def run(self, name: str, check: Callable[[], str]) -> None:
         try:
             detail = check()
             self.results.append(Result(name, True, detail))
             print(f"  {GREEN}PASS{RESET}  {name} {DIM}{detail}{RESET}")
-        except (CheckFailed, httpx.HTTPError, KeyError, ValueError) as exc:
+        except (
+            CheckFailed,
+            httpx.HTTPError,
+            KeyError,
+            ValueError,
+            OSError,
+            WebSocketException,
+        ) as exc:
             self.results.append(Result(name, False, str(exc)))
             print(f"  {RED}FAIL{RESET}  {name}\n        {RED}{exc}{RESET}")
 
@@ -202,6 +219,7 @@ class Verifier:
             },
         )
         expect(transfer["status"] == "COMPLETED", f"transfer ended {transfer['status']}")
+        self.transfer_id = transfer["id"]
         elapsed_ms = (time.monotonic() - started) * 1000
 
         balances = [self.client.get(f"/v1/balances/{a}").json()["balance"] for a in accounts]
@@ -219,6 +237,40 @@ class Verifier:
         trial = self.client.get("/v1/ledger/trial-balance").json()
         expect(trial["balanced"], f"ledger does not balance: {trial}")
         return f"deposit + transfer completed in {elapsed_ms:.0f}ms; 2 notified; books balance"
+
+    def risk_scoring(self) -> str:
+        expect(self.transfer_id is not None, "no payment to look up (the payment flow failed)")
+        deadline = time.monotonic() + 10
+        while True:
+            response = self.client.get(f"/v1/risk/assessments/{self.transfer_id}")
+            if response.status_code == 200:
+                break
+            expect(
+                time.monotonic() < deadline,
+                f"no risk assessment after 10s ({response.status_code})",
+            )
+            time.sleep(0.1)
+        assessment = response.json()
+        expect(assessment["shadow_mode"], "risk engine is blocking payments, expected shadow mode")
+        return (
+            f"{assessment['model_version']}: score {assessment['score']:.2f} "
+            f"({assessment['level']}), recommendation: {assessment['recommendation']}"
+        )
+
+    def dashboard_proxy(self) -> str:
+        expect(self.dashboard.get("/healthz").text.strip() == "ok", "nginx /healthz did not answer")
+        page = self.dashboard.get("/transfers")  # a client-side route: served the app shell
+        expect(page.status_code == 200, f"GET /transfers returned {page.status_code}")
+        expect('<div id="root">' in page.text, "the app shell was not served")
+        csp = page.headers.get("content-security-policy", "")
+        expect("script-src 'self'" in csp, "no Content-Security-Policy on the app shell")
+        api = self.dashboard.get("/v1/system/streams")
+        expect(api.status_code == 200, f"API through the dashboard returned {api.status_code}")
+        ws_url = str(self.dashboard.base_url).rstrip("/").replace("http", "ws", 1)
+        with connect(f"{ws_url}/v1/events/live", open_timeout=5, proxy=None) as socket:
+            hello = json.loads(socket.recv(timeout=5))
+        expect(hello.get("type") == "hello", f"live feed opened with {hello!r}")
+        return f"app shell + API + live WebSocket via {self.dashboard.base_url}"
 
     def _settle(self, path: str, body: dict) -> dict:
         response = self.client.post(path, json=body, headers={"Idempotency-Key": str(uuid.uuid4())})
@@ -239,10 +291,15 @@ def main() -> int:
     parser.add_argument(
         "--wait", type=float, default=60.0, help="seconds to wait for the stack to become healthy"
     )
+    parser.add_argument(
+        "--dashboard-url",
+        default=f"http://localhost:{os.environ.get('DASHBOARD_PORT', '3000')}",
+    )
+    parser.add_argument("--skip-dashboard", action="store_true", help="the stack runs without it")
     args = parser.parse_args()
 
     print(f"\n{BOLD}Verifying infrastructure at {args.base_url}{RESET}\n")
-    verifier = Verifier(args.base_url, args.wait)
+    verifier = Verifier(args.base_url, args.wait, args.dashboard_url)
     verifier.run("Gateway liveness", verifier.gateway_alive)
     verifier.run("System health (gateway -> services -> Postgres/Redis)", verifier.system_health)
     verifier.run("Schema-per-service isolation + Redis durability", verifier.schema_isolation)
@@ -253,6 +310,11 @@ def main() -> int:
     verifier.run(
         "Payment flow (outbox -> ledger -> payment -> notification)", verifier.payment_flow
     )
+    verifier.run("Risk engine scores the payment (shadow mode)", verifier.risk_scoring)
+    if not args.skip_dashboard:
+        verifier.run(
+            "Dashboard (nginx -> gateway, same-origin WebSocket)", verifier.dashboard_proxy
+        )
 
     failed = [result for result in verifier.results if not result.passed]
     passed = len(verifier.results) - len(failed)

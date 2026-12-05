@@ -22,6 +22,8 @@ venv/
 .vscode/
 .DS_Store
 
-# Frontend (added in a later phase)
+# Frontend
 node_modules/
 dist/
+test-results/
+playwright-report/

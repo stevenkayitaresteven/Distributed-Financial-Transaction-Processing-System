@@ -4,6 +4,7 @@ POST /v1/transfers        move money between two accounts      (Idempotency-Key 
 POST /v1/deposits         money entering one account from outside (Idempotency-Key required)
 GET  /v1/payments/{id}    a payment and its status history
 GET  /v1/payments         list, filtered by account / status / kind
+GET  /v1/payments/stats   counts, volume over time, latency percentiles
 
 Status codes of the POSTs:
   202 Accepted   new payment, PENDING: the ledger is processing it asynchronously;
@@ -17,6 +18,7 @@ Status codes of the POSTs:
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
@@ -30,6 +32,7 @@ from services.payment_service.app.schemas import (
     PaymentDetail,
     PaymentPage,
     PaymentRead,
+    PaymentStats,
     StatusChangeRead,
     TransferCreate,
 )
@@ -39,6 +42,12 @@ from services.payment_service.app.service import (
     PaymentOrder,
     UnknownAccountError,
     initiate_payment,
+)
+from services.payment_service.app.stats import (
+    MAX_SERIES_POINTS,
+    StatsBucket,
+    compute_stats,
+    count_buckets,
 )
 from shared.events.contracts import PaymentKind
 from shared.utilities.app_factory import ServiceRuntime, get_runtime
@@ -159,6 +168,29 @@ async def create_deposit(
         request_body=body.model_dump(mode="json"),
     )
     return await _accept(order, key, response, session, accounts, runtime)
+
+
+@router.get("/payments/stats", response_model=PaymentStats)
+async def payment_stats(
+    window_hours: int = Query(default=24, ge=1, le=24 * 366, description="How far back"),
+    bucket: StatsBucket = Query(default=StatsBucket.HOUR),
+    session: AsyncSession = Depends(get_session),
+) -> PaymentStats:
+    """Totals, volume over time, latency percentiles and distributions.
+
+    Registered before ``/payments/{payment_id}`` so that "stats" is not parsed as an ID.
+    """
+    window_end = datetime.now(UTC)
+    window_start = window_end - timedelta(hours=window_hours)
+    if count_buckets(window_start, window_end, bucket) > MAX_SERIES_POINTS:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"{window_hours}h in {bucket.value} buckets is more than "
+            f"{MAX_SERIES_POINTS} points; use a larger bucket",
+        )
+    return await compute_stats(
+        session, window_start=window_start, window_end=window_end, bucket=bucket
+    )
 
 
 @router.get("/payments/{payment_id}", response_model=PaymentDetail)
