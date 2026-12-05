@@ -14,8 +14,10 @@ cd "$(dirname "$0")/.."
 PYTHON="${PYTHON:-python3}"
 VENV_DIR="${VENV_DIR:-.venv}"
 
-if ! "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)'; then
-  echo "error: Python >= 3.12 is required (found $("$PYTHON" --version 2>&1))" >&2
+if ! "$PYTHON" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+  echo "error: Python >= 3.11 is required (found $("$PYTHON" --version 2>&1))" >&2
+  echo "  point PYTHON at a newer interpreter:  PYTHON=python3.13 make venv" >&2
+  echo "  or, with conda:  conda create -n dfps python=3.13 -y && conda activate dfps && make venv" >&2
   exit 1
 fi
 

@@ -1,16 +1,27 @@
 .DEFAULT_GOAL := help
 SHELL := /bin/bash
 
-VENV        ?= .venv
-PY          := $(VENV)/bin/python
-COMPOSE     ?= docker compose
-GATEWAY_URL ?= http://localhost:$${GATEWAY_PORT:-8000}
+# Load .env (if present) so the ports you set there also reach the verify
+# script and the integration tests, not only Docker Compose.
+ifneq (,$(wildcard .env))
+include .env
+export $(shell sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' .env)
+endif
+
+VENV         ?= .venv
+PY           := $(VENV)/bin/python
+COMPOSE      ?= docker compose
+GATEWAY_PORT ?= 8000
+GATEWAY_URL  ?= http://localhost:$(GATEWAY_PORT)
 
 .PHONY: help venv env up down clean ps logs migrate verify test test-unit test-integration \
-        lint format load psql redis-cli
+        lint format load psql redis-cli check-venv
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
+
+check-venv:
+	@test -x $(PY) || { echo "error: no virtual environment at $(VENV). Run 'make venv' first." >&2; exit 1; }
 
 venv: ## Create/refresh the local Python virtual environment (.venv)
 	scripts/setup_venv.sh
@@ -36,25 +47,25 @@ logs: ## Follow logs of all services
 migrate: ## Run database migrations
 	$(COMPOSE) run --rm account-migrate
 
-verify: ## Check that every infrastructure component communicates correctly
+verify: check-venv ## Check that every infrastructure component communicates correctly
 	$(PY) scripts/verify_infrastructure.py --base-url $(GATEWAY_URL)
 
 test: test-unit ## Run unit tests
 
-test-unit: ## Run unit tests (no infrastructure needed)
+test-unit: check-venv ## Run unit tests (no infrastructure needed)
 	$(PY) -m pytest tests/unit
 
-test-integration: ## Run integration tests against the running stack
+test-integration: check-venv ## Run integration tests against the running stack
 	$(PY) -m pytest tests/integration -m integration
 
-load: ## Small load test against the gateway
+load: check-venv ## Small load test against the gateway
 	$(PY) -m tests.load.gateway_load --base-url $(GATEWAY_URL)
 
-lint: ## Static checks
+lint: check-venv ## Static checks
 	$(VENV)/bin/ruff check .
 	$(VENV)/bin/ruff format --check .
 
-format: ## Auto-format and auto-fix
+format: check-venv ## Auto-format and auto-fix
 	$(VENV)/bin/ruff check --fix .
 	$(VENV)/bin/ruff format .
 
