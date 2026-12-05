@@ -2,6 +2,10 @@
  * Display formatting. Money arrives as an integer in the currency's minor unit
  * (KRW: won, USD: cents) and is never turned into a float for arithmetic: the
  * same rules as shared/schemas/money.py on the backend.
+ *
+ * The ledger also mirrors exchange assets (BTC, USDT...): any code that is not
+ * one of the ISO currencies below has CRYPTO_EXPONENT decimal places and is
+ * written with its code after the number: "0.01000000 BTC".
  */
 import type { Currency } from "@/lib/types";
 
@@ -13,38 +17,77 @@ export const CURRENCY_SYMBOLS: Record<Currency, string> = { KRW: "₩", JPY: "¥
 
 export const MAX_MINOR_AMOUNT = 10 ** 15;
 
-function exponentOf(currency: string): number {
-  return MINOR_UNIT_EXPONENTS[currency as Currency] ?? 2;
+/** Decimal places of every exchange asset: Binance reports amounts to 8 decimals. */
+export const CRYPTO_EXPONENT = 8;
+
+export function exponentOf(currency: string): number {
+  return MINOR_UNIT_EXPONENTS[currency as Currency] ?? CRYPTO_EXPONENT;
 }
 
-function symbolOf(currency: string): string {
-  return CURRENCY_SYMBOLS[currency as Currency] ?? `${currency} `;
+/** True for ISO currencies (₩, $...), false for exchange assets (BTC, USDT...). */
+export function isFiat(currency: string): boolean {
+  return currency in CURRENCY_SYMBOLS;
+}
+
+/** Put the number and the unit together: "₩100", "−$1.00", "0.5 BTC". */
+function withUnit(sign: string, number: string, currency: string): string {
+  const symbol = CURRENCY_SYMBOLS[currency as Currency];
+  return symbol ? `${sign}${symbol}${number}` : `${sign}${number} ${currency}`;
 }
 
 function groupThousands(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
 
-/** `formatMoney(100000, "KRW") === "₩100,000"`, `formatMoney(1234, "USD") === "$12.34"`. */
+/**
+ * `formatMoney(100000, "KRW") === "₩100,000"`, `formatMoney(1234, "USD") === "$12.34"`,
+ * `formatMoney(1_000_000, "BTC") === "0.01000000 BTC"`.
+ */
 export function formatMoney(
   minor: number,
   currency: string,
   options: { sign?: "auto" | "always" } = {},
 ): string {
+  const [sign, body] = splitMinor(minor, currency, options.sign);
+  return withUnit(sign, body, currency);
+}
+
+/** The number alone, for a column whose header names the unit: `formatMinor(150000000, "BTC") === "1.50000000"`. */
+export function formatMinor(minor: number, currency: string, options: { sign?: "auto" | "always" } = {}): string {
+  return splitMinor(minor, currency, options.sign).join("");
+}
+
+function splitMinor(minor: number, currency: string, signMode: "auto" | "always" = "auto"): [string, string] {
   const exponent = exponentOf(currency);
-  const negative = minor < 0;
   const digits = String(Math.abs(Math.trunc(minor))).padStart(exponent + 1, "0");
   const major = groupThousands(exponent ? digits.slice(0, -exponent) : digits);
   const body = exponent ? `${major}.${digits.slice(-exponent)}` : major;
-  const sign = negative ? "−" : options.sign === "always" && minor > 0 ? "+" : "";
-  return `${sign}${symbolOf(currency)}${body}`;
+  const sign = minor < 0 ? "−" : signMode === "always" && minor > 0 ? "+" : "";
+  return [sign, body];
 }
 
-/** Short money for tiles and axes: ₩22.9M, $4.2K. Exact amounts belong in tables. */
+/**
+ * An exact decimal string from the API ("10000.5", "-0.25"), grouped for reading:
+ * "10,000.5", "−0.25". Never goes through a float.
+ */
+export function formatQuantity(value: string): string {
+  const negative = value.startsWith("-");
+  const [whole = "0", fraction] = value.replace(/^-/, "").split(".");
+  return `${negative ? "−" : ""}${groupThousands(whole)}${fraction ? `.${fraction}` : ""}`;
+}
+
+const assetFormatter = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 6 });
+
+/**
+ * Short money for tiles and axes: ₩22.9M, $4.2K, 1.00999 BTC. Exact amounts
+ * belong in tables.
+ */
 export function formatMoneyCompact(minor: number, currency: string): string {
   const major = minor / 10 ** exponentOf(currency);
   const negative = major < 0 ? "−" : "";
-  return `${negative}${symbolOf(currency)}${formatCompact(Math.abs(major))}`;
+  const magnitude = Math.abs(major);
+  const number = isFiat(currency) || magnitude >= 10_000 ? formatCompact(magnitude) : assetFormatter.format(magnitude);
+  return withUnit(negative, number, currency);
 }
 
 /**

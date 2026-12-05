@@ -161,12 +161,17 @@ function StatementCard({ account, className }: { account: Account; className?: s
             stale={statement.isPlaceholderData}
             rows={statement.data.items}
             rowKey={(line) => String(line.id)}
-            onRowClick={(line) => navigate(`/payments/${line.payment_id}`)}
+            onRowClick={(line) => line.payment_id && navigate(`/payments/${line.payment_id}`)}
             empty={<EmptyState title="No postings yet">A deposit or transfer creates the first ones.</EmptyState>}
             columns={[
               { key: "time", header: "Time", cell: (l) => <span className="num text-xs text-ink-2">{formatDateTime(l.created_at)}</span> },
               { key: "kind", header: "Type", cell: (l) => <KindBadge kind={l.kind} />, hideBelow: "md" },
-              { key: "payment", header: "Payment", cell: (l) => <IdChip id={l.payment_id} to={`/payments/${l.payment_id}`} /> },
+              {
+                key: "payment",
+                header: "Payment",
+                cell: (l) =>
+                  l.payment_id ? <IdChip id={l.payment_id} to={`/payments/${l.payment_id}`} /> : <span className="text-xs text-ink-3">{l.description}</span>,
+              },
               {
                 key: "debit",
                 header: "Debit",

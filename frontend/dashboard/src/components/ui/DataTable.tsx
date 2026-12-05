@@ -83,7 +83,7 @@ export function DataTable<T>({
                   className={clsx(
                     "px-4 align-middle",
                     dense ? "py-2" : "py-2.5",
-                    column.align === "right" && "num text-right",
+                    column.align === "right" && "num text-right whitespace-nowrap",
                     column.align === "center" && "text-center",
                     column.hideBelow && HIDE[column.hideBelow],
                     column.className,

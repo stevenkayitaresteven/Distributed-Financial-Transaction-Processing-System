@@ -294,8 +294,9 @@ function Sidebar() {
         </div>
       ))}
       <div className="mt-auto rounded-lg border border-line bg-surface p-3 text-[11px] leading-relaxed text-ink-3">
-        <div className="mb-1 font-semibold text-ink-2">Phase 3 · Operations</div>
-        Rules-based risk in shadow mode. PyTorch models, settlement and JWT auth arrive in later phases.
+        <div className="mb-1 font-semibold text-ink-2">Phase 4 · Exchange mirror</div>
+        A Binance Spot account mirrored read-only into the ledger. PyTorch models, settlement and JWT auth arrive in
+        later phases.
       </div>
     </nav>
   );

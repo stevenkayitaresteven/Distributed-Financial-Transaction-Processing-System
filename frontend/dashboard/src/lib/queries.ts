@@ -14,7 +14,11 @@ import type {
   AccountStatus,
   Currency,
   DepositCreate,
+  LedgerAccountKind,
+  LedgerStatus,
   PaymentKind,
+  TransactionKind,
+  Unit,
   PaymentStatus,
   RiskLevel,
   StatsBucket,
@@ -77,8 +81,8 @@ export function useSetAccountStatus() {
 // ---------------------------------------------------------------- balances
 export function useBalances(params: {
   account_id?: UUID[];
-  kind?: "CUSTOMER" | "SYSTEM";
-  currency?: Currency;
+  kind?: LedgerAccountKind;
+  currency?: Unit;
   limit?: number;
   offset?: number;
 }, enabled = true) {
@@ -178,7 +182,7 @@ export function useLedgerTransactions(params: {
   account_id?: UUID;
   payment_id?: UUID;
   status?: TransactionStatus;
-  kind?: PaymentKind;
+  kind?: TransactionKind[];
   limit?: number;
   offset?: number;
 }, enabled = true) {
@@ -207,6 +211,96 @@ export function useTrialBalance() {
     queryKey: ["ledger", "trial-balance"],
     queryFn: ({ signal }) => api.trialBalance(signal),
     refetchInterval,
+  });
+}
+
+// ---------------------------------------------------------------- exchange (Binance mirror)
+/**
+ * The status card also shows sync timing (next run, user stream state) that no
+ * event announces, so it polls briefly on top of the live feed.
+ */
+export function useExchangeStatus() {
+  return useQuery({
+    queryKey: ["exchange", "status"],
+    queryFn: ({ signal }) => api.exchangeStatus(signal),
+    refetchInterval: SYSTEM_POLL_MS,
+  });
+}
+
+export function useExchangeBalances(includeZero = false) {
+  const refetchInterval = useFallbackInterval();
+  return useQuery({
+    queryKey: ["exchange", "balances", includeZero],
+    queryFn: ({ signal }) => api.exchangeBalances({ include_zero: includeZero }, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval,
+  });
+}
+
+export function useExchangeTrades(params: { symbol?: string; ledger_status?: LedgerStatus; limit?: number; offset?: number }) {
+  const refetchInterval = useFallbackInterval();
+  return useQuery({
+    queryKey: ["exchange", "trades", params],
+    queryFn: ({ signal }) => api.exchangeTrades(params, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval,
+  });
+}
+
+export function useExchangeDeposits(params: { limit?: number; offset?: number }) {
+  const refetchInterval = useFallbackInterval();
+  return useQuery({
+    queryKey: ["exchange", "deposits", params],
+    queryFn: ({ signal }) => api.exchangeDeposits(params, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval,
+  });
+}
+
+export function useExchangeWithdrawals(params: { limit?: number; offset?: number }) {
+  const refetchInterval = useFallbackInterval();
+  return useQuery({
+    queryKey: ["exchange", "withdrawals", params],
+    queryFn: ({ signal }) => api.exchangeWithdrawals(params, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval,
+  });
+}
+
+export function useExchangeReconciliation(params: { limit?: number; offset?: number }) {
+  const refetchInterval = useFallbackInterval();
+  return useQuery({
+    queryKey: ["exchange", "reconciliation", params],
+    queryFn: ({ signal }) => api.exchangeReconciliation(params, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval,
+  });
+}
+
+export function useExchangeSyncRuns(params: { limit?: number; offset?: number }) {
+  return useQuery({
+    queryKey: ["exchange", "sync-runs", params],
+    queryFn: ({ signal }) => api.exchangeSyncRuns(params, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval: SYSTEM_POLL_MS,
+  });
+}
+
+export function useExchangeSync() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: api.exchangeSync,
+    onSuccess: () => client.invalidateQueries({ queryKey: ["exchange"] }),
+  });
+}
+
+export function useExchangeRebaseline() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: api.exchangeRebaseline,
+    onSuccess: () => {
+      for (const key of ["exchange", "ledger", "balances"]) void client.invalidateQueries({ queryKey: [key] });
+    },
   });
 }
 

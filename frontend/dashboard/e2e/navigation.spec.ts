@@ -6,6 +6,7 @@ const PAGES = [
   { link: "Payments", heading: "Payments" },
   { link: "Transfers", heading: "Transfers" },
   { link: "Ledger", heading: "Ledger" },
+  { link: "Exchange", heading: "Exchange" },
   { link: "Risk Engine", heading: "Risk Engine" },
   { link: "Analytics", heading: "Analytics" },
   { link: "Reports", heading: "Reports" },

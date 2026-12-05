@@ -2,6 +2,7 @@ import {
   ArrowLeftRight,
   BookOpen,
   ChartLine,
+  Coins,
   CreditCard,
   FileText,
   LayoutDashboard,
@@ -35,6 +36,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
       { label: "Payments", to: "/payments", icon: CreditCard },
       { label: "Transfers", to: "/transfers", icon: ArrowLeftRight },
       { label: "Ledger", to: "/ledger", icon: BookOpen },
+      { label: "Exchange", to: "/exchange", icon: Coins },
     ],
   },
   {

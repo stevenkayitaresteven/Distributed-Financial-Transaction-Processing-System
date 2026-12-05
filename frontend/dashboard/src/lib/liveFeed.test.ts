@@ -113,10 +113,12 @@ describe("helpers", () => {
     expect(staleQueryKeys(["dfps.ledger", "dfps.accounts"])).toEqual([
       "accounts",
       "balances",
+      "exchange", // the ledger replies to the exchange mirror: its ledger status changes
       "ledger",
       "payment",
       "statement",
     ]);
+    expect(staleQueryKeys(["dfps.exchange"])).toEqual(["exchange"]);
     expect(staleQueryKeys(["dfps.unknown"])).toEqual([]);
   });
 

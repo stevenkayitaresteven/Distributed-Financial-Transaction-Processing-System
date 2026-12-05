@@ -30,6 +30,7 @@ export const router = createBrowserRouter([
           },
           { path: "transfers", lazy: async () => ({ Component: (await import("@/pages/Transfers")).TransfersPage }) },
           { path: "ledger", lazy: async () => ({ Component: (await import("@/pages/Ledger")).LedgerPage }) },
+          { path: "exchange", lazy: async () => ({ Component: (await import("@/pages/Exchange")).ExchangePage }) },
           { path: "risk", lazy: async () => ({ Component: (await import("@/pages/Risk")).RiskPage }) },
           { path: "analytics", lazy: async () => ({ Component: (await import("@/pages/Analytics")).AnalyticsPage }) },
           { path: "reports", lazy: async () => ({ Component: (await import("@/pages/Reports")).ReportsPage }) },
