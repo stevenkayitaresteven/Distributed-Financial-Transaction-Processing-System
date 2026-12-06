@@ -461,7 +461,10 @@ signature check, timestamp window, request-weight headers and key permissions.
 make up-fake-binance            # the stack, with exchange-service on the fake Binance
 ```
 
-Open http://localhost:3000/exchange, then make something happen:
+It replaces `make up`: running `make up` afterwards removes the fake's container and puts
+exchange-service back on what `.env` says (`BINANCE_ENVIRONMENT`, off by default). The
+ledger keeps what was mirrored. Open http://localhost:3000/exchange, then make something
+happen:
 
 ```bash
 curl -s -X POST localhost:9000/fake/trade -H 'content-type: application/json' \
