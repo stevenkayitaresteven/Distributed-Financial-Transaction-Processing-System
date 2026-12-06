@@ -96,8 +96,8 @@ export function SettingsPage() {
               number on screen comes from the API gateway; nothing is mocked.
             </p>
             <p className="text-xs text-ink-3">
-              Authentication is not enabled yet: anyone who can reach this page can create payments. Keep it bound to
-              localhost until JWT auth lands. Defaults: live updates {DEFAULT_SETTINGS.liveUpdates ? "on" : "off"},{" "}
+              Private: DFTPS has one account, its owner, signed in with a password and an authenticator code. It
+              listens on this computer only (127.0.0.1). Defaults: live updates {DEFAULT_SETTINGS.liveUpdates ? "on" : "off"},{" "}
               {DEFAULT_SETTINGS.defaultCurrency}, {DEFAULT_SETTINGS.refreshSeconds} s fallback.
             </p>
           </div>

@@ -19,6 +19,14 @@ class GatewaySettings(ServiceSettings):
     upstream_connect_timeout_seconds: float = Field(default=2.0, gt=0)
     upstream_timeout_seconds: float = Field(default=10.0, gt=0)
 
+    # Host names the gateway answers to, comma-separated. Any other Host header
+    # is refused, so a web page that points its own domain at this machine
+    # (DNS rebinding) cannot reach the API through the owner's browser.
+    allowed_hosts: str = "localhost,127.0.0.1,::1,api-gateway"
+
+    def allowed_host_names(self) -> list[str]:
+        return [name.strip().lower() for name in self.allowed_hosts.split(",") if name.strip()]
+
     def service_urls(self) -> dict[str, str]:
         urls = {
             "account-service": self.account_service_url,

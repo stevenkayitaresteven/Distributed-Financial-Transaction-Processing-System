@@ -8,6 +8,7 @@ import uuid
 
 import httpx
 
+from scripts.owner_token import auth_headers
 from tests.integration.conftest import GATEWAY_URL
 
 # -- helpers ---------------------------------------------------------------------------
@@ -208,7 +209,9 @@ def test_concurrent_retries_with_one_key_create_one_payment(gateway):
     headers, body = key(), transfer_body(a, b, 100_000)
 
     async def burst() -> list[httpx.Response]:
-        async with httpx.AsyncClient(base_url=GATEWAY_URL, trust_env=False, timeout=10) as client:
+        async with httpx.AsyncClient(
+            base_url=GATEWAY_URL, headers=auth_headers(), trust_env=False, timeout=10
+        ) as client:
             return await asyncio.gather(
                 *(client.post("/v1/transfers", json=body, headers=headers) for _ in range(8))
             )
@@ -249,7 +252,9 @@ def test_concurrent_transfers_never_overdraw(gateway):
     deposit(gateway, a, 1_000_000)
 
     async def burst() -> list[httpx.Response]:
-        async with httpx.AsyncClient(base_url=GATEWAY_URL, trust_env=False, timeout=10) as client:
+        async with httpx.AsyncClient(
+            base_url=GATEWAY_URL, headers=auth_headers(), trust_env=False, timeout=10
+        ) as client:
             return await asyncio.gather(
                 *(
                     client.post("/v1/transfers", json=transfer_body(a, b, 300_000), headers=key())

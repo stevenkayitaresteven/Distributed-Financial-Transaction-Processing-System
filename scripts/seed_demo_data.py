@@ -27,6 +27,7 @@ import uuid
 from dataclasses import dataclass
 
 import httpx
+from owner_token import MISSING, auth_headers
 
 if sys.stdout.isatty():
     GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
@@ -63,7 +64,9 @@ class Account:
 
 class Seeder:
     def __init__(self, base_url: str, rng: random.Random) -> None:
-        self.http = httpx.Client(base_url=base_url, timeout=10.0, trust_env=False)
+        self.http = httpx.Client(
+            base_url=base_url, headers=auth_headers(), timeout=10.0, trust_env=False
+        )
         self.rng = rng
         self.outcomes: dict[str, int] = {"COMPLETED": 0, "DECLINED": 0}
         self.unexpected: list[str] = []
@@ -195,6 +198,9 @@ def main() -> int:
     parser.add_argument("--base-url", default="http://localhost:8000")
     parser.add_argument("--seed", type=int, default=7, help="random seed for amounts and pairs")
     args = parser.parse_args()
+    if not auth_headers():
+        print(f"{RED}{MISSING}{RESET}")
+        return 1
 
     print(f"\n{BOLD}Seeding demo data through {args.base_url}{RESET}\n")
     seeder = Seeder(args.base_url, random.Random(args.seed))

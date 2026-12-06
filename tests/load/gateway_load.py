@@ -16,6 +16,8 @@ import time
 
 import httpx
 
+from scripts.owner_token import MISSING, auth_headers
+
 
 async def worker(
     client: httpx.AsyncClient, path: str, queue: asyncio.Queue, latencies: list, errors: list
@@ -47,7 +49,9 @@ async def run(base_url: str, path: str, total: int, concurrency: int) -> None:
     latencies: list[float] = []
     errors: list = []
     limits = httpx.Limits(max_connections=concurrency)
-    async with httpx.AsyncClient(base_url=base_url, limits=limits, trust_env=False) as client:
+    async with httpx.AsyncClient(
+        base_url=base_url, headers=auth_headers(), limits=limits, trust_env=False
+    ) as client:
         started = time.perf_counter()
         await asyncio.gather(
             *(worker(client, path, queue, latencies, errors) for _ in range(concurrency))
@@ -70,6 +74,8 @@ def main() -> None:
     parser.add_argument("--requests", type=int, default=1000)
     parser.add_argument("--concurrency", type=int, default=25)
     args = parser.parse_args()
+    if not auth_headers():
+        raise SystemExit(MISSING)
     asyncio.run(run(args.base_url, args.path, args.requests, args.concurrency))
 
 

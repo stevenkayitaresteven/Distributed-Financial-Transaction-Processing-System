@@ -20,6 +20,12 @@ a Binance Spot account is mirrored, read-only, into the same ledger.
 > default; DFTPS never places an order or moves funds. Next: a PyTorch fraud model,
 > measured against the rules before it may block a payment.
 
+**DFTPS is private: it has one user, its owner.** It is not a public website or an
+exchange for others. You create the owner once on your own computer (`make owner`), sign
+in with a password and a 6-digit code from an authenticator app, and the gateway refuses
+everyone else, on every route and the live WebSocket. Only the gateway and the dashboard
+listen, on 127.0.0.1. See [Private: one owner](#private-one-owner).
+
 ![The Overview page: customer balances, volume, outcomes, ledger integrity and risk alerts, updated live](docs/screenshots/overview.webp)
 
 ---
@@ -58,22 +64,26 @@ a Binance Spot account is mirrored, read-only, into the same ledger.
           v
     RECONCILIATION ENGINE
 
-    * JWT auth is introduced at the gateway in a later phase.
+    * The gateway answers only DFTPS's owner: a session (password + authenticator
+      code) or the owner's API token. The services publish no port of their own.
 ```
 
-| Service | Port (localhost) | PostgreSQL schema | Responsibility |
+| Service | Port (127.0.0.1) | PostgreSQL schema | Responsibility |
 |---|---:|---|---|
 | `dashboard` | 3000 | n/a | Operations console: nginx serves the app and proxies `/v1` and the WebSocket to the gateway |
-| `api-gateway` | 8000 | n/a | Routes `/v1/*`; system health; event log and live WebSocket feed; request metrics, stream and availability reports |
-| `account-service` | 8001 | `accounts` | Accounts and their status; publishes `account.opened` |
-| `payment-service` | 8002 | `payments` | Transfers and deposits: idempotency keys, intake checks, payment state machine |
-| `ledger-service` | 8003 | `ledger` | Double-entry journal; authorizes funds; the only source of balances |
-| `risk-service` | 8004 | `risk` | Scores every payment (`rules-v1`, shadow mode), stores the reasons and features; publishes `risk.assessed` |
-| `settlement-service` | 8005 | `settlement` | Settlement and reconciliation (later phase) |
-| `notification-service` | 8006 | `notifications` | Tells both parties what happened; publishes `notification.sent` (webhooks later) |
-| `exchange-service` | 8007 | `exchange` | Mirrors one Binance Spot account into the ledger (read-only), reconciles it, listens to Binance's user data stream |
+| `api-gateway` | 8000 | `auth` | The owner's sign-in and the check on every request; routes `/v1/*`; system health; event log and live WebSocket feed; request metrics, stream and availability reports |
+| `account-service` | none | `accounts` | Accounts and their status; publishes `account.opened` |
+| `payment-service` | none | `payments` | Transfers and deposits: idempotency keys, intake checks, payment state machine |
+| `ledger-service` | none | `ledger` | Double-entry journal; authorizes funds; the only source of balances |
+| `risk-service` | none | `risk` | Scores every payment (`rules-v1`, shadow mode), stores the reasons and features; publishes `risk.assessed` |
+| `settlement-service` | none | `settlement` | Settlement and reconciliation (later phase) |
+| `notification-service` | none | `notifications` | Tells both parties what happened; publishes `notification.sent` (webhooks later) |
+| `exchange-service` | none | `exchange` | Mirrors one Binance Spot account into the ledger (read-only), reconciles it, listens to Binance's user data stream |
 
-Every Python service serves interactive API docs at `http://localhost:<port>/docs`.
+The services publish no port: nothing reaches them except through the gateway, which
+answers only the owner. The gateway's interactive API docs are at
+http://localhost:8000/docs once you are signed in to the dashboard in the same browser
+(the session cookie belongs to `localhost`, whatever the port).
 
 ### Technology
 
@@ -89,8 +99,9 @@ Every Python service serves interactive API docs at `http://localhost:<port>/doc
 | Frontend data | TanStack Query, Recharts, Lucide icons | Server state and live invalidation, charts, icons |
 | Web server | nginx (unprivileged image) | Serves the dashboard; proxies the API and the WebSocket |
 | Exchange | Binance Spot REST and WebSocket API (`httpx`, `websockets`), HMAC-SHA256 signing | External venue, mirrored read-only |
+| Owner sign-in | Argon2id (`argon2-cffi`, RFC 9106), TOTP (RFC 6238), HttpOnly SameSite=Strict session cookie, SHA-256-hashed tokens | One private owner; nobody else gets in |
 | Testing | Pytest, Vitest, Playwright | Backend, frontend unit and browser end-to-end tests |
-| Later phases | PyTorch, JWT, Prometheus + Grafana | Fraud model, auth, monitoring |
+| Later phases | PyTorch, Prometheus + Grafana | Fraud model, monitoring |
 
 ---
 
@@ -105,19 +116,22 @@ environment on 3.11 or newer; `PYTHON=python3.13 make venv` picks a specific int
 make venv                       # 1. create .venv and install pinned dependencies
 make env                        # 2. create .env from .env.example (optional; defaults work)
 make up                         # 3. build images, migrate, start everything, wait until healthy
-make verify                     # 4. prove every component communicates correctly
-make demo                       # 5. the brief's example: transfer ₩100,000 from A to B
-make seed                       # 6. demo accounts and payments for the dashboard
+make owner                      # 4. once: create YOUR owner account (password + authenticator app)
+make verify                     # 5. prove every component communicates correctly
+make demo                       # 6. the brief's example: transfer ₩100,000 from A to B
+make seed                       # 7. demo accounts and payments for the dashboard
 ```
 
-Then open the dashboard at **http://localhost:3000** (the API docs are at
-http://localhost:8000/docs). To see the exchange mirror without a Binance account, start
-the stack with `make up-fake-binance` instead (see [Binance exchange mirror](#binance-exchange-mirror)).
+Then open the dashboard at **http://localhost:3000** and sign in with your password and
+the 6-digit code from your authenticator app. To see the exchange mirror without a Binance
+account, start the stack with `make up-fake-binance` instead (see
+[Binance exchange mirror](#binance-exchange-mirror)).
 
 `make verify` output (with `make up-fake-binance`):
 
 ```
   PASS  Gateway liveness api-gateway v0.1.0
+  PASS  Owner only (sign-in required everywhere) anonymous 401 · foreign Host 400 · cross-site 403 · services not published
         ok   account-service        postgres=ok (5.86ms), redis=ok (5.56ms), outbox=ok (5.52ms)
         ok   payment-service        postgres=ok (5.06ms), redis=ok (0.85ms), consumer:dfps.ledger=ok, outbox=ok (4.59ms)
         ok   ledger-service         postgres=ok (5.54ms), redis=ok (7.11ms), consumer:dfps.payments=ok, consumer:dfps.accounts=ok, consumer:dfps.exchange=ok, consumer:dfps.diagnostics=ok, outbox=ok (6.6ms)
@@ -136,7 +150,7 @@ the stack with `make up-fake-binance` instead (see [Binance exchange mirror](#bi
   PASS  Exchange mirror (Binance -> ledger, reconciled) Binance testnet: 4 assets reconciled with the ledger, user stream SUBSCRIBED
   PASS  Dashboard (nginx -> gateway, same-origin WebSocket) app shell + API + live WebSocket via http://localhost:3000
 
-11/11 checks passed
+12/12 checks passed
 ```
 
 With Binance off (the default), the exchange check passes as "not configured".
@@ -249,6 +263,20 @@ docker build --secret id=extra_ca,src=/path/to/ca-bundle.pem \
 docker compose up --no-build --detach --wait
 ```
 
+### Upgrading to the private, single-owner DFTPS
+
+```bash
+git pull
+make venv      # new packages for the owner commands (argon2-cffi, segno)
+make up        # migrate adds the gateway's "auth" schema; the services lose their ports
+make owner     # create your owner: password, authenticator app, API token
+make verify    # now uses that API token (.dftps/api-token)
+```
+
+Everything you had is kept. Until `make owner` runs, the dashboard shows only how to
+create the owner, and the API answers 401. The services' own ports (8001 to 8007) are
+gone: use the gateway, http://localhost:8000.
+
 ### Upgrading from Phase 3
 
 `git pull` then `make up`. The `migrate` job creates the `exchange` schema and upgrades the
@@ -275,6 +303,12 @@ removes the old `account-migrate` container, which the `migrate` job replaces.
 
 | Symptom | Cause and fix |
 |---|---|
+| `make verify`, `make seed`, `make demo`: `No API token for DFTPS` | Create the owner first: `make owner`. It writes the token to `.dftps/api-token`. |
+| `make owner`: `Cannot reach DFTPS's database` | Start DFTPS first: `make up`. `refused the password`: `POSTGRES_PASSWORD` in `.env` is not the one the database was created with. |
+| `make owner`: `The app's codes did not match` | The phone's clock is off. Set it to automatic (network) time and try again; nothing was saved. |
+| Sign-in: `Wrong password or code.` with the right code | Same cause: the phone's clock. Each code also works only once: after a sign-in, wait for the next one. |
+| Sign-in: `Too many wrong attempts` | After 5 wrong attempts in a row, sign-in pauses for 1 minute, then 2, 4, ... up to an hour. Wait, or `make owner-password` (lifts the pause). |
+| Lost the phone with the authenticator | `make owner-reset`, then `make owner`. Your data stays; only the owner's credentials are replaced. |
 | `make venv`: `Python >= 3.11 is required` | The `python3` on your PATH is too old. Activate a newer environment (`conda create -n dfps python=3.13 -y && conda activate dfps`) or run `PYTHON=python3.12 make venv`. |
 | `make verify` / `make test`: `no virtual environment at .venv` | Run `make venv` first. |
 | `make up`: `address already in use` or `port is already allocated` | Something on your machine already uses that host port. Set the matching variable in `.env` (`POSTGRES_PORT`, `REDIS_PORT`, `GATEWAY_PORT` or `DASHBOARD_PORT`) to a free port and run `make up` again. A `.env` created before the 15432/16379 defaults may still say `5432`/`6379`; update those lines, or delete `.env` and run `make env`. |
@@ -288,6 +322,49 @@ removes the old `account-migrate` container, which the `migrate` job replaces.
 | Exchange page: `Binance settings not understood`, or `make verify`: `Binance settings in .env` | `BINANCE_ENVIRONMENT` holds something other than `off`, `testnet` or `live`: usually the key and secret were typed on its line, separated by commas. Put each setting on its own line (see [Connect the Binance Spot Testnet](#binance-exchange-mirror)) and run `make up`. The message names stray punctuation or an invisible character pasted with the value (for example `U+200B ZERO WIDTH SPACE`) and suggests the name you probably meant; `sed -i 's/^BINANCE_ENVIRONMENT=.*/BINANCE_ENVIRONMENT=testnet/' .env` rewrites the line cleanly. Until then Binance stays off; anything that could be part of a key is never logged or shown. |
 | Exchange page: `Error` or `Rate limited` | The detail names the cause: usually a wrong key or secret, or the wrong environment for the key (a testnet key on live). When Binance's request weight is used up, DFTPS sends nothing until the `Retry-After` Binance gave, then resumes on its own. |
 | Start over from an empty database | `make clean` (deletes the volumes), then `make up`. |
+
+## Private: one owner
+
+DFTPS is for its owner alone: your Binance account, your books. It is not a public
+website, an exchange for customers, or a multi-user platform, so it has exactly one
+account, and nothing on the web can create it.
+
+```bash
+make owner            # create the owner: password, authenticator app, API token (once)
+make owner-status     # last sign-in, wrong attempts, browsers signed in, API token
+make owner-password   # choose a new password (signs every browser out, lifts a pause)
+make owner-signout    # sign every browser out
+make owner-token      # new API token for scripts (the old one stops working)
+make owner-reset      # delete the owner to start over, for example after losing the phone
+```
+
+`make owner` asks for a password (12 characters or more), shows a QR code for an
+authenticator app (Google Authenticator, Microsoft Authenticator, 1Password, Aegis...)
+and asks for one of its codes to prove the app is set up. Nothing is saved until then.
+
+| Who | How they prove they are the owner |
+|---|---|
+| You, in the dashboard | Password + the app's 6-digit code. You get a session cookie that page scripts cannot read (HttpOnly), that other sites cannot make your browser send (SameSite=Strict), and that ends after 30 minutes without use and 12 hours at most. |
+| Your scripts (`make verify`, `make seed`, `make exchange-sync`...) | The API token `make owner` wrote to `.dftps/api-token` (readable by your user only), sent as `Authorization: Bearer`. |
+
+What the gateway checks on every request, the WebSocket included:
+
+1. **The Host** is this computer (`localhost`, `127.0.0.1`): a web page that points its
+   own domain at your machine (DNS rebinding) gets 400.
+2. **A browser's request that changes something** comes from the dashboard's own origin:
+   another site cannot make your signed-in browser act for it (403).
+3. **The owner's session or token**, on everything but `/health/live`, `/health/ready`
+   and the sign-in endpoints (401). An open live feed checks again every minute and
+   closes once you sign out.
+
+How it is stored: the password as an Argon2id hash (RFC 9106: 64 MiB, 3 passes, 4 lanes,
+through `argon2-cffi`, the reference C implementation); sessions and the API token as
+SHA-256 hashes of 256-bit random values, so a copy of the database signs nobody in. A
+code is accepted once (RFC 6238 replay protection), and after 5 wrong attempts in a row
+sign-in pauses: 1 minute, then doubling, up to an hour.
+
+Only the gateway (8000) and the dashboard (3000) publish a port, on 127.0.0.1. Keep it
+that way: DFTPS holds your Binance keys and is meant for this computer.
 
 ## Dashboard
 
@@ -563,8 +640,18 @@ safe:
 
 ## API
 
+Every route except `/health/live`, `/health/ready` and `/v1/auth/*` needs the owner: the
+dashboard's session cookie, or the API token:
+
+```bash
+curl -H "Authorization: Bearer $(cat .dftps/api-token)" http://localhost:8000/v1/accounts
+```
+
 | Method | Path (via gateway) | Description |
 |---|---|---|
+| GET | `/v1/auth/session` | Is there an owner, and is this caller signed in as them (always 200) |
+| POST | `/v1/auth/login` | `{"password", "code"}`: sets the session cookie; 401 wrong password or code (never says which), 429 + `Retry-After` while paused |
+| POST | `/v1/auth/logout` | Ends this browser's session |
 | GET | `/health/live` | Process is alive (never checks dependencies) |
 | GET | `/health/ready` | Gateway's own dependencies (Redis); 503 if any is down |
 | GET | `/health/system` | Every service's readiness, in one response; 503 unless all ok |
@@ -630,6 +717,18 @@ through every event as its `correlation_id`.
 ---
 
 ## Design decisions
+
+### Private by design: one owner
+
+| Decision | Why |
+|---|---|
+| **One owner, created on the machine, never on the web** | There is no sign-up page to find, and no race to claim the first account: whoever can run `make owner` already holds this computer and its `.env`. The database allows one owner row and no more. |
+| **Server-side sessions, not JWTs** | One owner on one machine gains nothing from stateless tokens, and loses instant sign-out. A session is a random 256-bit value in an HttpOnly cookie; the database keeps only its SHA-256 hash, and deleting the row ends it on the spot. |
+| **Password + authenticator code** | A leaked or guessed password alone signs nobody in. TOTP is offline, works with any authenticator app, and each code is accepted once. |
+| **Argon2id from the reference C implementation** | Memory-hard (64 MiB per guess), the RFC 9106 recommendation, through `argon2-cffi`, which binds the Password Hashing Competition's own code. Weaker hashes are upgraded at the next sign-in. |
+| **Origin and Host checks instead of CSRF tokens** | SameSite=Strict already keeps the cookie off other sites' requests; checking `Origin` against `Host` on every state-changing request and WebSocket handshake covers the rest, and the Host allowlist stops DNS rebinding. Scripts that send the bearer token are not browsers and are not checked. |
+| **The services publish no port** | The gateway's check is the only door: there is no way around it on 127.0.0.1:8001-8007. |
+| **No custom cryptography** | Binance fixes its own protocol (TLS, plus HMAC-SHA256, RSA or Ed25519 request signatures). DFTPS uses standard, audited algorithms through maintained libraries: hand-rolled ciphers or protocols would only be weaker. |
 
 ### Phase 4: an exchange as external financial infrastructure
 
@@ -699,7 +798,7 @@ crashing after debiting Account A but before crediting Account B.
 ```
 .
 ├── services/
-│   ├── api_gateway/            reverse proxy, /health/system, event log + WebSocket, ops reports
+│   ├── api_gateway/            the owner's sign-in (auth/, `make owner`), reverse proxy, /health/system, event log + WebSocket, ops reports
 │   ├── account_service/        accounts API, freeze/unfreeze, account.opened via outbox
 │   ├── payment_service/        transfers/deposits, idempotency, intake, state machine
 │   ├── ledger_service/         double-entry book, balances, statements, trial balance
@@ -723,7 +822,7 @@ crashing after debiting Account A but before crediting Account B.
 │   ├── integration/            run against the live stack
 │   ├── support/                an offline fake Binance (REST + WebSocket API)
 │   └── load/                   async load generator
-├── scripts/                    setup_venv.sh, verify_infrastructure.py, demo_transfer.py, seed_demo_data.py
+├── scripts/                    setup_venv.sh, verify_infrastructure.py, demo_transfer.py, seed_demo_data.py, owner_token.py
 ├── docker-compose.yml
 ├── docker-compose.fake-binance.yml   the stack on the fake Binance (make up-fake-binance, CI)
 ├── .env.example
@@ -740,12 +839,13 @@ lifecycle, outbox relay and event consumers.
 ## Testing
 
 ```bash
-make test-unit          # 193 tests, no Docker required
-make dashboard-check    # dashboard: typecheck, 35 Vitest tests, production build
+make test-unit          # 268 tests, no Docker required
+make dashboard-check    # dashboard: typecheck, 38 Vitest tests, production build
 make up-fake-binance    # then (make up works too; the exchange tests skip without the fake):
-make test-integration   # 41 tests against the live stack
-make verify             # end-to-end infrastructure check (11 checks)
-make e2e                # 7 Playwright tests drive the dashboard in Chromium
+make owner              # the tests call DFTPS as its owner (.dftps/api-token)
+make test-integration   # 60 tests against the live stack
+make verify             # end-to-end infrastructure check (12 checks)
+make e2e                # 9 Playwright tests drive the dashboard in Chromium (see below)
 make demo               # the brief's example, with safety checks
 make load               # small load test through the gateway
 make lint
@@ -753,6 +853,10 @@ make lint
 
 What the integration suite proves:
 
+- **Only the owner gets in**: every route answers 401 without the API token, a foreign
+  Host gets 400, a cross-site write 403, the live WebSocket refuses the handshake, and no
+  service answers on its own port. The unit tests add the RFC 6238 test vectors, Argon2id
+  parameters, the lockout, session expiry, replay protection and `make owner` itself.
 - **The brief's example**: A ₩1,000,000 -> ₩900,000 and B ₩200,000 -> ₩300,000, both
   postings in one balanced ledger transaction, both parties notified.
 - **Declines move no money**: insufficient funds, currency mismatch, frozen accounts,
@@ -778,7 +882,11 @@ What the integration suite proves:
   payment, risk scores (`LARGE_AMOUNT` flags a ₩5,000,000 transfer, which still
   completes), and every operational report.
 
-The browser tests send a transfer from the Transfers page and follow it to `Completed`
+The browser tests sign in once through the sign-in form (set `DFTPS_OWNER_PASSWORD` and
+`DFTPS_OWNER_TOTP_SECRET` to an owner made with
+`python -m services.api_gateway.app.owner create --from-env`, as CI does), check that a
+signed-out browser sees only the sign-in form, sign in and out again, send a transfer
+from the Transfers page and follow it to `Completed`
 and a balanced ledger entry, see a transfer larger than the balance declined, check the
 Exchange page's reconciliation and Sync now, and open every page with no console errors.
 
@@ -806,6 +914,5 @@ events and reconciliation, and makes KRW, the ledger's home currency, part of th
 mirrored books.
 
 **Later phases:** refunds (as reversing ledger transactions, never edits), settlement
-batches and reconciliation with external banks, signed (HMAC) webhooks, JWT auth and rate
-limiting at the gateway (the dashboard's top bar already has a place for the signed-in
-operator), and Prometheus + Grafana.
+batches and reconciliation with external banks, signed (HMAC) webhooks, rate limiting at
+the gateway, and Prometheus + Grafana.

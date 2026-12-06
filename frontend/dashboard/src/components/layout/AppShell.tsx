@@ -1,11 +1,12 @@
 import { clsx } from "clsx";
-import { Activity, CircleUser, Menu, Search, X } from "lucide-react";
+import { Activity, CircleUser, LogOut, Menu, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router";
 
 import { statusSpec, TONE_DOT } from "@/components/ui/Badge";
 import { ApiError, api } from "@/lib/api";
+import { useSignOut } from "@/lib/auth";
 import { isUuid } from "@/lib/format";
 import { useLive } from "@/lib/live";
 import { useRiskSummary, useSystemHealth } from "@/lib/queries";
@@ -78,15 +79,33 @@ function TopBar({ onMenu, menuOpen }: { onMenu: () => void; menuOpen: boolean })
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
         <LiveIndicator />
         <SystemStatusPill />
-        <div className="hidden items-center gap-2 border-l border-line pl-3 md:flex">
-          <CircleUser className="size-7 text-ink-3" strokeWidth={1.5} aria-hidden />
-          <div className="leading-tight">
-            <div className="text-xs font-medium text-ink">Operator</div>
-            <div className="text-[10px] text-ink-3">dev · no auth yet</div>
-          </div>
-        </div>
+        <OwnerMenu />
       </div>
     </header>
+  );
+}
+
+/** Who is signed in (always the owner: DFTPS has no other account) and the way out. */
+function OwnerMenu() {
+  const signOut = useSignOut();
+  return (
+    <div className="flex items-center gap-2 border-l border-line pl-2 sm:pl-3">
+      <CircleUser className="hidden size-7 text-ink-3 md:block" strokeWidth={1.5} aria-hidden />
+      <div className="hidden leading-tight md:block">
+        <div className="text-xs font-medium text-ink">Owner</div>
+        <div className="text-[10px] text-ink-3">Private · signed in</div>
+      </div>
+      <button
+        type="button"
+        onClick={() => signOut.mutate()}
+        disabled={signOut.isPending}
+        className="grid size-9 place-items-center rounded-md text-ink-2 hover:bg-raised hover:text-ink disabled:opacity-50"
+        aria-label="Sign out"
+        title="Sign out"
+      >
+        <LogOut className="size-4" aria-hidden />
+      </button>
+    </div>
   );
 }
 
@@ -294,9 +313,8 @@ function Sidebar() {
         </div>
       ))}
       <div className="mt-auto rounded-lg border border-line bg-surface p-3 text-[11px] leading-relaxed text-ink-3">
-        <div className="mb-1 font-semibold text-ink-2">Phase 4 · Exchange mirror</div>
-        A Binance Spot account mirrored read-only into the ledger. PyTorch models, settlement and JWT auth arrive in
-        later phases.
+        <div className="mb-1 font-semibold text-ink-2">Private · one owner</div>
+        Your Binance Spot account mirrored read-only into the ledger. Only you can sign in, from this computer.
       </div>
     </nav>
   );

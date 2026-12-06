@@ -16,6 +16,7 @@ import httpx
 import pytest
 from websockets.sync.client import connect
 
+from scripts.owner_token import auth_headers
 from tests.integration.conftest import GATEWAY_URL
 from tests.integration.test_payments import (
     deposit,
@@ -108,7 +109,7 @@ def test_live_feed_pushes_a_new_payment_as_it_happens(gateway: httpx.Client):
     ready = threading.Event()
     target: dict[str, str] = {}
 
-    with connect(url, open_timeout=5, proxy=None) as socket:
+    with connect(url, additional_headers=auth_headers(), open_timeout=5, proxy=None) as socket:
         hello = json.loads(socket.recv(timeout=5))
         assert hello["type"] == "hello"
         assert "payments" in hello["streams"]
