@@ -322,10 +322,18 @@ class Verifier:
                 "the Binance key is locked (it is after every start): make binance-unlock",
             )
             last = (body.get("sync") or {}).get("last") or {}
-            expect(
-                last.get("outcome") != "NO_SIGNER", f"no usable Binance key: {last.get('detail')}"
+            # The key as the signer describes it now. A run from before it was made or
+            # unlocked says NO_SIGNER or LOCKED; the engine checks the signer every few
+            # seconds and syncs once the key is usable, so wait for that run.
+            usable = (
+                bool(key.get("key_type") and key.get("fingerprint")) and key.get("locked") is False
             )
-            if reconciliation.get("status") == "MATCHED":
+            waiting_for_key = last.get("outcome") in {"NO_SIGNER", "LOCKED"}
+            expect(
+                usable or last.get("outcome") != "NO_SIGNER",
+                f"no usable Binance key: {last.get('detail')}",
+            )
+            if reconciliation.get("status") == "MATCHED" and not waiting_for_key:
                 return (
                     f"Binance {body['environment']}: {reconciliation['assets_checked']} assets "
                     f"reconciled with the ledger, user stream "
@@ -343,7 +351,8 @@ class Verifier:
                 time.monotonic() < deadline,
                 f"not reconciled after {self.wait_seconds:.0f}s: "
                 f"connection {connection.get('status')}, reconciliation "
-                f"{reconciliation.get('status')}",
+                f"{reconciliation.get('status')}, last sync {last.get('outcome')}: "
+                f"{last.get('detail')}",
             )
             time.sleep(1)
             body = self.client.get("/v1/exchange/status").json()
