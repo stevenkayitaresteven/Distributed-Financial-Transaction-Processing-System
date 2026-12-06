@@ -10,6 +10,7 @@ import {
   ScrollText,
   Server,
   Settings,
+  ShieldCheck,
   Users,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -52,6 +53,7 @@ export const NAV: { group: string; items: NavItem[] }[] = [
     items: [
       { label: "Infrastructure", to: "/infrastructure", icon: Server, badge: "health" },
       { label: "Event Logs", to: "/events", icon: ScrollText },
+      { label: "Security", to: "/security", icon: ShieldCheck },
       { label: "Settings", to: "/settings", icon: Settings },
     ],
   },

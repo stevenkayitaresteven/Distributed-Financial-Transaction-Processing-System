@@ -286,6 +286,26 @@ export function useExchangeSyncRuns(params: { limit?: number; offset?: number })
   });
 }
 
+// ---------------------------------------------------------------- audit logs
+/** No event announces an audit entry: these poll while the Security page is open. */
+export function useOwnerAudit(limit = 100) {
+  return useQuery({
+    queryKey: ["audit", "owner", limit],
+    queryFn: ({ signal }) => api.ownerAudit({ limit }, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval: SYSTEM_POLL_MS,
+  });
+}
+
+export function useExchangeAudit(limit = 100) {
+  return useQuery({
+    queryKey: ["audit", "exchange", limit],
+    queryFn: ({ signal }) => api.exchangeAudit({ limit }, signal),
+    placeholderData: keepPreviousData,
+    refetchInterval: SYSTEM_POLL_MS,
+  });
+}
+
 export function useExchangeSync() {
   const client = useQueryClient();
   return useMutation({

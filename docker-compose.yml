@@ -10,6 +10,10 @@
 # dashboard publish a port, bound to 127.0.0.1, and the gateway answers nobody
 # but the owner (`make owner` creates them). The services publish no port at
 # all, so nothing reaches them without going through that check.
+#
+# The Binance key lives in the signer (signer/, Rust), sealed with the owner's
+# passphrase, in a container with no network at all. It starts locked after
+# every start: `make binance-unlock`.
 
 name: dfps
 
@@ -156,12 +160,46 @@ services:
       <<: *data-service-env
       LEDGER_SERVICE_URL: http://ledger-service:8000
       BINANCE_ENVIRONMENT: ${BINANCE_ENVIRONMENT:-off}
+      # Only while BINANCE_API_SECRET is set (the old setup): otherwise the signer signs.
       BINANCE_API_KEY: ${BINANCE_API_KEY:-}
       BINANCE_API_SECRET: ${BINANCE_API_SECRET:-}
+      BINANCE_SIGNER_SOCKET: /run/dftps-signer/signer.sock
       BINANCE_SYMBOLS: ${BINANCE_SYMBOLS:-BTCUSDT,ETHUSDT,BNBUSDT}
       BINANCE_SYNC_INTERVAL_SECONDS: ${BINANCE_SYNC_INTERVAL_SECONDS:-60}
       BINANCE_USER_STREAM_ENABLED: ${BINANCE_USER_STREAM_ENABLED:-true}
-    depends_on: *needs-schema
+    # The signer's group: the one thing that lets a process open its socket.
+    group_add: ["10100"]
+    volumes:
+      - signer-socket:/run/dftps-signer:ro
+    depends_on:
+      <<: *needs-schema
+      signer:
+        condition: service_healthy
+
+  # Holds the Binance key (sealed: Argon2id + XChaCha20-Poly1305) and signs only
+  # DFTPS's read-only Binance requests. No network, read-only filesystem, no
+  # capabilities; it answers on a Unix socket that only exchange-service's group
+  # can open, and only its own user (`make binance-*`) can unlock or lock it.
+  signer:
+    image: dfps/signer:${IMAGE_TAG:-dev}
+    build:
+      context: signer
+    restart: unless-stopped
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - signer-keys:/var/lib/dftps-signer
+      - signer-socket:/run/dftps-signer
+    healthcheck:
+      # Healthy when it answers, locked or not: it starts locked, every time.
+      test: ["CMD", "dftps-signer", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+      start_interval: 1s
 
   api-gateway:
     <<: *python-service
@@ -219,3 +257,7 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  # The sealed Binance key and the key-use log. `make clean` keeps it; delete it
+  # only with `make binance-key-delete` (and revoke the key on Binance).
+  signer-keys:
+  signer-socket:

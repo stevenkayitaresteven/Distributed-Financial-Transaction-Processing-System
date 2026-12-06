@@ -7,11 +7,13 @@ Signed requests (Binance "SIGNED" endpoints):
 
 * the query string carries ``timestamp`` (Binance's clock, in ms) and
   ``recvWindow``; Binance refuses requests older than the window;
-* ``signature`` = HMAC-SHA256(secret, exact query string), hex, appended last;
+* ``signature`` over the exact query string is appended last. A *signer*
+  (signer.py) makes it: dftps-signer, which holds the key outside this
+  process (Ed25519 or HMAC), or the HMAC secret from ``.env``;
 * the API key travels in the ``X-MBX-APIKEY`` header.
 
-The secret never leaves this process: it signs, it is never sent, logged or
-stored. Errors are typed, so the caller can tell "slow down" from "fix the key".
+No key material is logged or stored here. Errors are typed, so the caller can
+tell "slow down" from "fix the key" from "unlock the key".
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 import httpx
@@ -38,6 +40,9 @@ from services.exchange_service.app.binance.models import (
     Withdrawal,
     to_epoch_ms,
 )
+
+if TYPE_CHECKING:
+    from services.exchange_service.app.binance.signer import KeyInfo, Signer
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +93,22 @@ class BinanceAuthError(BinanceAPIError):
     """The key, its secret, its IP allow-list or its permissions are wrong."""
 
 
+class SignerError(BinanceError):
+    """The signer (signer.py) could not sign: nothing was sent to Binance."""
+
+
+class SignerLockedError(SignerError):
+    """The key is sealed and the owner has not unlocked it since the signer started."""
+
+
+class SignerUnavailableError(SignerError):
+    """No signer to ask (not running, socket not reachable), or it holds no usable key yet."""
+
+
+class SignerRefusedError(SignerError):
+    """The signer refused the request (not one of DFTPS's read-only requests, bad input)."""
+
+
 def sign(secret: str, payload: str) -> str:
     return hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
 
@@ -101,8 +122,7 @@ class BinanceClient:
     def __init__(
         self,
         *,
-        api_key: str,
-        api_secret: str,
+        signer: Signer,
         rest_url: str,
         recv_window_ms: int = 5000,
         http: httpx.AsyncClient | None = None,
@@ -110,10 +130,7 @@ class BinanceClient:
         max_attempts: int = 3,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        if not api_key or not api_secret:
-            raise ValueError("a Binance API key and secret are required")
-        self._api_key = api_key
-        self._secret = api_secret
+        self.signer = signer
         self._recv_window_ms = recv_window_ms
         self._max_attempts = max_attempts
         self._clock = clock
@@ -128,11 +145,20 @@ class BinanceClient:
         self.clock_synced_at: float | None = None
         # From the X-MBX-USED-WEIGHT-1M header of the latest response.
         self.used_weight_1m: int | None = None
-        self.fingerprint = key_fingerprint(api_key)
+        # The key as the signer last described it (refresh_key), and its API
+        # key's fingerprint: what identifies the mirrored connection.
+        self.key: KeyInfo | None = None
+        self.fingerprint: str | None = None
 
     async def aclose(self) -> None:
         if self._owns_http:
             await self._http.aclose()
+
+    async def refresh_key(self) -> KeyInfo:
+        """Ask the signer which key it holds (it may have been replaced or locked)."""
+        self.key = await self.signer.key_info()
+        self.fingerprint = self.key.fingerprint
+        return self.key
 
     # -- clock ----------------------------------------------------------------------------
 
@@ -204,11 +230,17 @@ class BinanceClient:
 
     # -- transport ----------------------------------------------------------------------------
 
-    def _signed_query(self, params: Mapping[str, Any]) -> str:
-        query = urlencode(
-            {**params, "recvWindow": self._recv_window_ms, "timestamp": self.timestamp_ms()}
-        )
-        return f"{query}&signature={sign(self._secret, query)}"
+    async def _signed_query(self, path: str, params: Mapping[str, Any]) -> tuple[str, str]:
+        pairs = [(name, str(value)) for name, value in params.items()]
+        pairs += [
+            ("recvWindow", str(self._recv_window_ms)),
+            ("timestamp", str(self.timestamp_ms())),
+        ]
+        query, api_key = await self.signer.sign_query(path, pairs)
+        if self.fingerprint is not None and key_fingerprint(api_key) != self.fingerprint:
+            # Replaced between two requests of one sync: never mix two keys' data.
+            raise SignerError("The signer's key changed during this sync; the next one uses it.")
+        return query, api_key
 
     async def _request(
         self, path: str, params: Mapping[str, Any] | None = None, *, signed: bool = False
@@ -221,9 +253,13 @@ class BinanceClient:
             await self._respect_weight_budget()
             # The exact signed string is sent as-is, so what Binance verifies is
             # byte-for-byte what was signed.
-            query = self._signed_query(params) if signed else urlencode(params)
+            headers: dict[str, str] = {}
+            if signed:
+                query, api_key = await self._signed_query(path, params)
+                headers["X-MBX-APIKEY"] = api_key
+            else:
+                query = urlencode(params)
             url = f"{path}?{query}" if query else path
-            headers = {"X-MBX-APIKEY": self._api_key} if signed else {}
             try:
                 response = await self._http.get(url, headers=headers)
             except httpx.HTTPError as exc:

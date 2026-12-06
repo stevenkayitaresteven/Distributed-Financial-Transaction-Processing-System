@@ -4,6 +4,10 @@ DFTPS has exactly one user, its owner: the ``owner`` table holds at most one
 row (its primary key can only be 1), and nothing in the API creates it. Only
 the ``make owner`` command, run on the owner's own machine, does.
 
+``audit_log`` is the owner's sign-in history as a hash chain
+(shared/utilities/audit_chain.py): append-only, and any change to an entry
+shows. Resetting the owner keeps it.
+
 Session and API tokens are stored as SHA-256 hashes: a copy of this database
 does not let anyone sign in. They are random 256-bit values, so a fast hash is
 enough (unlike the password, which needs Argon2id because people choose it).
@@ -25,6 +29,8 @@ from sqlalchemy import (
     Text,
     func,
 )
+
+from shared.utilities.audit_chain import audit_log_table
 
 SCHEMA = "auth"
 
@@ -75,3 +81,5 @@ api_tokens = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("last_used_at", DateTime(timezone=True)),
 )
+
+audit_log = audit_log_table(metadata)

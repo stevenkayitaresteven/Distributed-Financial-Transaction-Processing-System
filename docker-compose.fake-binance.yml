@@ -10,6 +10,10 @@
 # FAKE_BINANCE_MODE=live makes the fake behave like the live API (the /sapi
 # wallet endpoints exist: deposits, withdrawals, key permissions) and runs the
 # exchange-service in live mode against it: still offline, still the fake.
+#
+# The signer holds an Ed25519 key for the fake, in its own files beside your
+# real key (which this never touches). `make up-fake-binance` makes it,
+# registers it with the fake and unlocks it (scripts/fake_binance_key.py).
 
 services:
   fake-binance:
@@ -35,13 +39,19 @@ services:
       start_period: 5s
       start_interval: 1s
 
+  signer:
+    environment:
+      SIGNER_KEY_FILE: /var/lib/dftps-signer/fake-binance.key
+      SIGNER_AUDIT_FILE: /var/lib/dftps-signer/fake-binance-key-use.log
+
   exchange-service:
     environment:
       BINANCE_ENVIRONMENT: ${FAKE_BINANCE_MODE:-testnet}
       BINANCE_REST_URL: http://fake-binance:9000
       BINANCE_WS_API_URL: ws://fake-binance:9000/ws-api/v3
-      BINANCE_API_KEY: fake-binance-key
-      BINANCE_API_SECRET: fake-binance-secret
+      # Never a key from .env against the fake: the signer signs.
+      BINANCE_API_KEY: ""
+      BINANCE_API_SECRET: ""
       BINANCE_SYNC_INTERVAL_SECONDS: "15"
     depends_on:
       fake-binance:

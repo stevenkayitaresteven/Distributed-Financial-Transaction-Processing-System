@@ -21,7 +21,9 @@ DASHBOARD_DIR  := frontend/dashboard
         lint format load seed psql redis-cli check-venv \
         owner owner-status owner-token owner-password owner-signout owner-reset \
         dashboard-install dashboard-dev dashboard-check e2e-install e2e \
-        up-fake-binance exchange-status exchange-sync exchange-rebaseline
+        up-fake-binance exchange-status exchange-sync exchange-rebaseline \
+        binance-key binance-api-key binance-key-import binance-unlock binance-lock \
+        binance-status binance-public-key binance-passphrase binance-key-delete binance-audit audit
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}'
@@ -38,16 +40,30 @@ env: ## Create .env from .env.example if it does not exist
 up: ## Build images and start the whole stack (dashboard on http://localhost:3000)
 	$(COMPOSE) up --build --detach --wait --remove-orphans
 	@echo "Dashboard: $(DASHBOARD_URL)   API: $(GATEWAY_URL)/docs"
+	@$(COMPOSE) exec -T signer dftps-signer ping 2>/dev/null | grep -q '(locked)' \
+	  && echo "The Binance key is locked (it is after every start): make binance-unlock" || true
+
+FAKE_COMPOSE := $(COMPOSE) -f docker-compose.yml -f docker-compose.fake-binance.yml
 
 up-fake-binance: ## Start the stack with the exchange-service on a fake Binance (offline)
-	$(COMPOSE) -f docker-compose.yml -f docker-compose.fake-binance.yml up --build --detach --wait --remove-orphans
+	$(FAKE_COMPOSE) up --build --detach --wait --remove-orphans
+	$(PY) scripts/fake_binance_key.py --compose "$(FAKE_COMPOSE)"
 	@echo "Dashboard: $(DASHBOARD_URL)/exchange   Fake Binance: http://localhost:9000/docs"
 
 down: ## Stop the stack (keeps database volumes)
 	$(COMPOSE) down --remove-orphans
 
-clean: ## Stop the stack AND delete Postgres/Redis volumes
-	$(COMPOSE) down --volumes --remove-orphans
+clean: ## Stop the stack AND delete the Postgres/Redis data (the sealed Binance key stays)
+	$(COMPOSE) down --remove-orphans
+	docker volume rm --force dfps_postgres-data dfps_redis-data dfps_signer-socket
+	@# The owner and exchange audit logs went with the database: set their heads aside
+	@# (make audit would rightly report them gone). The signer's log is kept, and its heads.
+	@if [ -s .dftps/audit-anchors.jsonl ]; then \
+	  grep '"chain": "signer' .dftps/audit-anchors.jsonl > .dftps/audit-anchors.keep || true; \
+	  cat .dftps/audit-anchors.jsonl >> .dftps/audit-anchors-before-clean.jsonl; \
+	  mv .dftps/audit-anchors.keep .dftps/audit-anchors.jsonl; \
+	  echo "Audit heads of the deleted logs: .dftps/audit-anchors-before-clean.jsonl"; \
+	fi
 
 ps: ## Show container status and health
 	$(COMPOSE) ps
@@ -121,6 +137,45 @@ e2e-install: ## Download the browser the end-to-end tests drive (once)
 
 e2e: ## Browser tests against the running dashboard (make up first)
 	cd $(DASHBOARD_DIR) && DFTPS_DASHBOARD_URL=$(DASHBOARD_URL) npx playwright test
+
+# The Binance key, in the signer's container (no network; the key never leaves it).
+# Signer running: these run inside it. Not running yet (before make up): in a
+# one-off container on the same volume. Interactive: they ask, nothing is echoed.
+BINANCE_KEY_ENV = $(or $(filter testnet live,$(BINANCE_ENVIRONMENT)),testnet)
+SIGNER = $(if $(shell $(COMPOSE) ps --status running --quiet signer 2>/dev/null),$(COMPOSE) exec signer dftps-signer,$(COMPOSE) run --rm --no-deps --entrypoint dftps-signer signer)
+
+binance-key: ## New Ed25519 Binance key: shows the public key for Binance, then seals the key
+	@$(SIGNER) new-key --environment $(BINANCE_KEY_ENV)
+
+binance-api-key: ## Add the API key Binance showed for the public key
+	@$(SIGNER) set-api-key
+
+binance-key-import: ## Seal an existing HMAC API key + secret (then delete them from .env)
+	@$(SIGNER) import-hmac --environment $(BINANCE_KEY_ENV)
+
+binance-unlock: ## Unlock the Binance key (needed after every start of DFTPS)
+	@$(SIGNER) unlock
+
+binance-lock: ## Lock the Binance key now: nothing is signed until the next unlock
+	@$(SIGNER) lock
+
+binance-status: ## Which Binance key, locked or not, and what it may sign
+	@$(SIGNER) status
+
+binance-public-key: ## Print the Ed25519 public key (to register it on Binance again)
+	@$(SIGNER) public-key
+
+binance-passphrase: ## Re-seal the Binance key under a new passphrase
+	@$(SIGNER) change-passphrase
+
+binance-key-delete: ## Delete the sealed Binance key (also revoke it on Binance)
+	@$(SIGNER) delete-key
+
+binance-audit: ## The key-use log: every unlock, signature count and refusal, hash-chained
+	@$(SIGNER) audit --tail 30
+
+audit: check-venv ## Check all three audit logs (sign-ins, exchange, key use) and keep their heads
+	@$(PY) scripts/audit.py --compose "$(COMPOSE)"
 
 exchange-status: check-venv ## Binance connection, sync and reconciliation status
 	@$(PY) scripts/call_gateway.py GET /v1/exchange/status --base-url $(GATEWAY_URL)

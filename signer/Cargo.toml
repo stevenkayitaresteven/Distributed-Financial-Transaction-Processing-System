@@ -1,0 +1,39 @@
+[package]
+name = "dftps-signer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Holds DFTPS's Binance key and signs read-only requests; nothing else ever sees the key."
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "dftps-signer"
+path = "src/main.rs"
+
+[dependencies]
+# Cryptography: maintained, widely used, pure-Rust crates. chacha20poly1305
+# (NCC Group, 2020) and the dalek curve code (Quarkslab, 2019) have had public
+# third-party audits.
+ed25519-dalek = { version = "3", features = ["pem"] }
+chacha20poly1305 = "0.11"
+argon2 = "0.6"
+hmac = "0.13"
+sha2 = "0.11"
+getrandom = "0.4"
+zeroize = { version = "1.9", features = ["derive"] }
+base64 = "0.23"
+hex = "0.4"
+# Plumbing.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "io-util", "macros", "signal", "time", "sync"] }
+rpassword = "7"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

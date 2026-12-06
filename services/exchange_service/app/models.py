@@ -44,6 +44,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from shared.events.outbox import define_outbox_table, define_processed_events_table
+from shared.utilities.audit_chain import audit_log_table
 
 SCHEMA = "exchange"
 
@@ -318,3 +319,5 @@ class ReconciliationRun(Base):
 outbox = define_outbox_table(Base.metadata)
 # Inbox: ledger.external.posted replies already applied.
 processed_events = define_processed_events_table(Base.metadata)
+# What the mirror did, as a hash chain (services/exchange_service/app/audit.py).
+audit_log = audit_log_table(Base.metadata)

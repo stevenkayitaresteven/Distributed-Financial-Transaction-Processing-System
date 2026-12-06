@@ -10,6 +10,7 @@ import {
   FlaskConical,
   History,
   KeyRound,
+  Lock,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -117,9 +118,6 @@ function ExchangeActions({ status }: { status: ExchangeStatus }) {
   );
 }
 
-// What .env needs for the Spot Testnet: three lines, never one line with commas.
-const ENV_LINES = ["BINANCE_ENVIRONMENT=testnet", "BINANCE_API_KEY=<API Key>", "BINANCE_API_SECRET=<Secret Key>"].join("\n");
-
 function NotConfigured({ status }: { status: ExchangeStatus }) {
   const title = status.config_error
     ? "Binance settings not understood"
@@ -136,14 +134,20 @@ function NotConfigured({ status }: { status: ExchangeStatus }) {
         )}
         <ol className="mx-auto mt-3 max-w-xl list-decimal space-y-1 pl-5 text-left">
           <li>
-            Log in at <span className="font-mono">testnet.binance.vision</span> and generate an HMAC key (play money).
+            In <span className="font-mono">.env</span>: <span className="font-mono">BINANCE_ENVIRONMENT=testnet</span>, then{" "}
+            <span className="font-mono">make up</span>.
           </li>
           <li>
-            In <span className="font-mono">.env</span>, one setting per line:
-            <pre className="mt-1 w-fit rounded-md border border-line bg-page px-3 py-2 text-left font-mono text-xs text-ink">{ENV_LINES}</pre>
+            <span className="font-mono">make binance-key</span>: the signer makes an Ed25519 key, seals it with your passphrase and
+            shows its public key.
           </li>
           <li>
-            <span className="font-mono">make up</span>. Or try it offline first: <span className="font-mono">make up-fake-binance</span>.
+            On <span className="font-mono">testnet.binance.vision</span>: Register Public Key (play money), with only reading
+            allowed; paste the API key Binance shows back into the command.
+          </li>
+          <li>
+            After each start of DFTPS: <span className="font-mono">make binance-unlock</span>. Or try it all offline first:{" "}
+            <span className="font-mono">make up-fake-binance</span>.
           </li>
         </ol>
       </EmptyState>
@@ -165,6 +169,17 @@ function ExchangeBanners({ status }: { status: ExchangeStatus }) {
         <Banner tone="accent" icon={FlaskConical} title={`Binance Spot Testnet · ${status.rest_url}`}>
           Play money. The testnet is reset from time to time: when the mirror no longer matches afterwards, use{" "}
           <span className="font-medium">Rebaseline</span>.
+        </Banner>
+      )}
+      {status.key?.locked && (
+        <Banner tone="warn" icon={Lock} title="The Binance key is locked: nothing is synced">
+          It is after every start of DFTPS. On this computer, in the DFTPS folder: <span className="font-mono">make binance-unlock</span>
+        </Banner>
+      )}
+      {status.key?.source === "env" && (
+        <Banner tone="warn" icon={KeyRound} title="The Binance secret is in .env">
+          Move it into the signer (<Link to="/security" className="text-link hover:underline">Security</Link>): make binance-key,
+          then delete BINANCE_API_SECRET from .env.
         </Banner>
       )}
       {connection?.status === "BLOCKED" && (
@@ -215,7 +230,7 @@ function ExchangeKpis({ status }: { status: ExchangeStatus }) {
         value={connection ? <StatusDot status={connection.status} /> : <span className="text-ink-3">Connecting</span>}
         context={
           connection
-            ? `key ${connection.key_fingerprint} · opening ${humanize(connection.opening_status).toLowerCase()}`
+            ? `${status.key?.key_type === "ed25519" ? "Ed25519 " : ""}key ${connection.key_fingerprint} · opening ${humanize(connection.opening_status).toLowerCase()}`
             : status.guidance
         }
       />

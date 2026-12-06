@@ -3,10 +3,12 @@
 Read-only views of the mirrored Binance account, plus two operator actions:
 ``POST /sync`` (sync now) and ``POST /rebaseline`` (start a new opening
 balance). Nothing here can place an order or move funds at Binance.
+``GET /audit`` shows the mirror's audit log and the signer's key-use log.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from uuid import UUID
@@ -16,6 +18,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.exchange_service.app.activity import VENUE
+from services.exchange_service.app.binance.client import BinanceError
+from services.exchange_service.app.binance.signer import LOCKED, KeyInfo, SocketSigner
 from services.exchange_service.app.config import BinanceEnvironment, ExchangeSettings
 from services.exchange_service.app.models import (
     Balance,
@@ -35,6 +39,7 @@ from services.exchange_service.app.schemas import (
     ConnectionRead,
     DepositRead,
     ExchangeStatus,
+    KeyRead,
     Page,
     ReconciliationRead,
     SyncReportRead,
@@ -47,6 +52,7 @@ from services.exchange_service.app.schemas import (
 from shared.schemas.ledger_accounts import exchange_wallet_account_id
 from shared.schemas.money import decimal_to_minor
 from shared.utilities.app_factory import get_runtime
+from shared.utilities.audit_chain import report, verify_tail
 from shared.utilities.database import get_session
 
 router = APIRouter(prefix="/v1/exchange", tags=["exchange"])
@@ -62,23 +68,55 @@ def _settings(request: Request) -> ExchangeSettings:
     return get_runtime(request).settings  # type: ignore[return-value]
 
 
-def _guidance(settings: ExchangeSettings, connection: Connection | None) -> str:
+def _guidance(
+    settings: ExchangeSettings, connection: Connection | None, engine: Any, key: KeyRead | None
+) -> str:
     if settings.binance_config_error:
         return "Fix the Binance settings in .env (one setting per line), then run make up."
     if not settings.enabled:
         return (
-            "Binance is off. Set BINANCE_ENVIRONMENT=testnet and a Spot Testnet key "
-            "(testnet.binance.vision) in .env, then restart exchange-service."
+            "Binance is off. Set BINANCE_ENVIRONMENT=testnet in .env, make a key with "
+            "make binance-key, then run make up."
         )
-    if not settings.has_credentials:
-        return "Set BINANCE_API_KEY and BINANCE_API_SECRET in .env, then restart exchange-service."
+    if settings.key_source is None:
+        return "Make a Binance key with make binance-key, then run make up."
+    if key is not None and key.locked:
+        return LOCKED
+    last = engine.last_report if engine is not None else None
+    if last is not None and last.outcome in ("LOCKED", "NO_SIGNER"):
+        return str(last.detail)
     if connection is None:
         return "Connecting to Binance: the first sync takes the opening balance."
     if connection.status == ConnectionStatus.BLOCKED.value:
-        return "Replace the key with a read-only one (Enable Reading only), then restart."
+        return (
+            "Replace the key with a read-only one: make binance-key, then register its "
+            "public key on Binance with only Enable Reading ticked."
+        )
     if connection.status == ConnectionStatus.ERROR.value:
         return "The last sync failed; it is retried automatically. See the detail."
     return "Syncing. Trades, deposits and withdrawals after the opening are posted to the ledger."
+
+
+async def _key(settings: ExchangeSettings, engine: Any) -> KeyRead | None:
+    """The key as the signer describes it now (locked or not), else as last seen."""
+    if not settings.enabled or settings.key_source is None:
+        return None
+    key: KeyInfo | None = None
+    if engine is not None:
+        try:
+            key = await asyncio.wait_for(engine.client.signer.key_info(), 2.0)
+        except (BinanceError, TimeoutError):
+            key = engine.client.key
+    if key is None:  # not asked yet (or the signer never answered)
+        return KeyRead(
+            source=settings.key_source,
+            key_type="hmac" if settings.key_source == "env" else None,
+            fingerprint=None,
+            locked=None,
+            environment=None,
+            public_key_pem=None,
+        )
+    return KeyRead(**key.as_dict())
 
 
 async def current_connection_id(request: Request, session: AsyncSession) -> UUID | None:
@@ -123,6 +161,7 @@ async def exchange_status(
     connection = await session.get(Connection, connection_id) if connection_id else None
     run = await _latest_run(session, connection_id) if connection_id else None
 
+    key = await _key(settings, engine)
     sync_state = None
     if engine is not None:
         last = engine.last_report
@@ -138,14 +177,15 @@ async def exchange_status(
     return ExchangeStatus(
         venue=VENUE,
         environment=settings.binance_environment.value,
-        configured=settings.enabled and settings.has_credentials,
+        configured=settings.enabled and settings.key_source is not None,
         config_error=settings.binance_config_error,
         read_only_enforced=settings.binance_environment is BinanceEnvironment.LIVE,
         rest_url=settings.rest_url if settings.enabled else None,
         symbols=settings.symbols,
         unknown_symbols=engine.unknown_symbols if engine is not None else [],
-        guidance=_guidance(settings, connection),
+        guidance=_guidance(settings, connection, engine, key),
         notice=LIVE_NOTICE if settings.binance_environment is BinanceEnvironment.LIVE else None,
+        key=key,
         connection=ConnectionRead.model_validate(connection) if connection else None,
         sync=sync_state,
         user_stream=UserStreamRead(**stream.status()) if stream is not None else None,
@@ -349,3 +389,45 @@ async def rebaseline(
         status="queued",
         detail=f"Connection {retired} retired; the next sync takes a new opening balance.",
     )
+
+
+async def _signer_audit(request: Request, limit: int) -> dict[str, Any]:
+    """The signer's key-use log, as far as this service can see it: the chain as the
+    signer checked it, and its newest entries, checked again here against each other."""
+    settings = _settings(request)
+    engine = get_runtime(request).resources.get("sync")
+    signer = engine.client.signer if engine is not None else None
+    if not isinstance(signer, SocketSigner):
+        reason = (
+            "The Binance key is in .env, not in the signer: there is no key-use log."
+            if settings.key_source == "env"
+            else "Binance is off or not set up: the signer is not used."
+        )
+        return {"available": False, "reason": reason}
+    try:
+        tail = await asyncio.wait_for(signer.audit_tail(limit), 5.0)
+    except (BinanceError, TimeoutError) as exc:
+        return {"available": False, "reason": str(exc) or type(exc).__name__}
+    return {
+        "available": True,
+        "chain": tail["chain"],
+        "entries": tail["entries"],
+        "entries_check": verify_tail(tail["entries"]).as_dict(),
+    }
+
+
+@router.get("/audit")
+async def exchange_audit(
+    request: Request, limit: int = Query(default=50, ge=1, le=500)
+) -> dict[str, Any]:
+    """Two hash-chained logs: what the mirror did (``exchange``), and what the signer
+    did with the Binance key (``signer``). ``make audit`` checks both in full."""
+    audit = get_runtime(request).resources.get("audit")
+    if audit is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="The audit log needs the database."
+        )
+    return {
+        "exchange": await report(audit.log, limit),
+        "signer": await _signer_audit(request, limit),
+    }

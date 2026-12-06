@@ -39,6 +39,7 @@ export const router = createBrowserRouter([
             lazy: async () => ({ Component: (await import("@/pages/Infrastructure")).InfrastructurePage }),
           },
           { path: "events", lazy: async () => ({ Component: (await import("@/pages/Events")).EventsPage }) },
+          { path: "security", lazy: async () => ({ Component: (await import("@/pages/Security")).SecurityPage }) },
           { path: "settings", lazy: async () => ({ Component: (await import("@/pages/Settings")).SettingsPage }) },
           { path: "*", Component: NotFound },
         ],

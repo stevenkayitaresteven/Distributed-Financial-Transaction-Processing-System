@@ -72,6 +72,7 @@ app = create_service_app(
     # The proxy's /v1/{path} catch-all must come last.
     routers=[
         auth_routes.router,
+        auth_routes.audit_router,
         system_health.router,
         event_feed.router,
         metrics.router,

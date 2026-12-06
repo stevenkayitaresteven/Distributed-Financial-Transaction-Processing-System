@@ -9,6 +9,8 @@ import {
   CircleExclamationPoint,
   CircleX,
   Clock,
+  KeyRound,
+  Lock,
   Pause,
   ShieldCheck,
   ShieldExclamationPoint,
@@ -107,6 +109,14 @@ const STATUS: Record<string, StatusSpec> = {
   CANCELLED: { tone: "neutral", icon: CircleX, label: "Cancelled" },
   FAILED: { tone: "critical", icon: CircleX, label: "Failed" },
   SUBSCRIBED: { tone: "good", icon: CircleCheck, label: "Subscribed" },
+  WAITING_FOR_KEY: { tone: "serious", icon: Lock, label: "Waiting for key" },
+  // the signer
+  LOCKED: { tone: "serious", icon: Lock, label: "Key locked" },
+  NO_SIGNER: { tone: "serious", icon: KeyRound, label: "No usable key" },
+  UNLOCKED: { tone: "good", icon: KeyRound, label: "Unlocked" },
+  // audit logs
+  INTACT: { tone: "good", icon: ShieldCheck, label: "Intact" },
+  CHANGED: { tone: "critical", icon: ShieldExclamationPoint, label: "Changed" },
   CONNECTING: { tone: "warn", icon: Clock, label: "Connecting" },
   RECONNECTING: { tone: "warn", icon: Clock, label: "Reconnecting" },
   STOPPED: { tone: "neutral", icon: Pause, label: "Stopped" },

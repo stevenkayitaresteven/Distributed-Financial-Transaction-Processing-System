@@ -12,6 +12,7 @@ const PAGES = [
   { link: "Reports", heading: "Reports" },
   { link: "Infrastructure", heading: "Infrastructure" },
   { link: "Event Logs", heading: "Event Logs" },
+  { link: "Security", heading: "Security" },
   { link: "Settings", heading: "Settings" },
 ];
 
@@ -37,6 +38,15 @@ test("the ledger balances", async ({ page }) => {
   await page.goto("/ledger");
   // exact: the case-insensitive match lowercases Σ and misses it.
   await expect(page.getByText("Σ Debit = Σ Credit", { exact: true })).toBeVisible();
+});
+
+test("the security page shows the audit logs, each an intact hash chain", async ({ page }) => {
+  await page.goto("/security");
+  // The sign-in log holds at least this test run's own sign-in.
+  await expect(page.getByText("Sign-in log", { exact: true })).toBeVisible();
+  await expect(page.getByText("Intact").first()).toBeVisible();
+  await expect(page.getByText("Changed", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("cell", { name: "Signed in" }).first()).toBeVisible();
 });
 
 test("an unknown route shows the not-found page", async ({ page }) => {

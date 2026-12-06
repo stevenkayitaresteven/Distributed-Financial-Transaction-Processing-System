@@ -11,8 +11,8 @@ Protocol (WebSocket API, ``userDataStream.subscribe.signature``):
 
 * connect to ``wss://ws-api.binance.com:443/ws-api/v3`` (testnet:
   ``wss://ws-api.testnet.binance.vision/ws-api/v3``);
-* subscribe with ``apiKey``, ``timestamp`` and an HMAC signature over those
-  parameters sorted by name;
+* subscribe with ``apiKey``, ``timestamp`` and a signature over those
+  parameters sorted by name (made by the signer: Ed25519 or HMAC);
 * events then arrive as ``{"subscriptionId": 0, "event": {"e": "...", ...}}``;
 * the server pings every 20 s (the client library answers), may send
   ``serverShutdown``, and closes every connection after 24 h: reconnect.
@@ -32,13 +32,18 @@ from typing import Any
 
 from websockets.asyncio.client import connect
 
-from services.exchange_service.app.binance.client import sign
+from services.exchange_service.app.binance.client import SignerUnavailableError
+from services.exchange_service.app.binance.signer import LOCKED, NO_API_KEY, Signer
 
 logger = logging.getLogger(__name__)
 
 # Reconnect well before Binance's 24 h limit, at a time of our choosing.
 MAX_CONNECTION_SECONDS = 23 * 3600
 SUBSCRIBE_TIMEOUT_SECONDS = 10.0
+# While the key is locked (or the signer is not up yet), check this often:
+# a local socket, so no Binance connection is opened just to be refused.
+SIGNER_WAIT_SECONDS = 5.0
+METHOD = "userDataStream.subscribe.signature"
 
 
 class UserDataStream:
@@ -46,19 +51,18 @@ class UserDataStream:
         self,
         *,
         ws_url: str,
-        api_key: str,
-        api_secret: str,
+        signer: Signer,
         on_event: Callable[[str], None],
         timestamp_ms: Callable[[], int],
     ) -> None:
         self._ws_url = ws_url
-        self._api_key = api_key
-        self._secret = api_secret
+        self._signer = signer
         self._on_event = on_event
         self._timestamp_ms = timestamp_ms
         self._task: asyncio.Task[None] | None = None
 
-        self.state = "STOPPED"  # CONNECTING, SUBSCRIBED, RECONNECTING, STOPPED
+        # CONNECTING, SUBSCRIBED, RECONNECTING, WAITING_FOR_KEY (locked signer), STOPPED
+        self.state = "STOPPED"
         self.events_received = 0
         self.last_event_type: str | None = None
         self.last_event_at: datetime | None = None
@@ -86,19 +90,33 @@ class UserDataStream:
             "last_error": self.last_error,
         }
 
-    def subscribe_request(self) -> dict[str, Any]:
-        params: dict[str, Any] = {"apiKey": self._api_key, "timestamp": self._timestamp_ms()}
-        payload = "&".join(f"{name}={params[name]}" for name in sorted(params))
-        params["signature"] = sign(self._secret, payload)
-        return {
-            "id": str(uuid.uuid4()),
-            "method": "userDataStream.subscribe.signature",
-            "params": params,
-        }
+    async def subscribe_request(self) -> dict[str, Any]:
+        params = await self._signer.sign_ws(METHOD, {"timestamp": self._timestamp_ms()})
+        return {"id": str(uuid.uuid4()), "method": METHOD, "params": params}
+
+    async def _key_ready(self) -> bool:
+        """False (and the reason in last_error) while the signer cannot sign."""
+        try:
+            key = await self._signer.key_info()
+        except SignerUnavailableError as exc:
+            self.last_error = str(exc)[:300]
+            return False
+        if key.locked:
+            self.last_error = LOCKED
+            return False
+        if key.fingerprint is None:
+            self.last_error = NO_API_KEY
+            return False
+        return True
 
     async def _run(self) -> None:
         backoff = 1.0
         while True:
+            if not await self._key_ready():
+                self.state = "WAITING_FOR_KEY"
+                self.connected_since = None
+                await asyncio.sleep(SIGNER_WAIT_SECONDS)
+                continue
             self.state = "CONNECTING" if self.connected_since is None else "RECONNECTING"
             try:
                 await self._session()
@@ -118,7 +136,8 @@ class UserDataStream:
 
     async def _session(self) -> None:
         async with connect(self._ws_url, open_timeout=10, close_timeout=5, max_size=2**20) as ws:
-            request = self.subscribe_request()
+            # Signed once connected, so the timestamp is fresh when Binance reads it.
+            request = await self.subscribe_request()
             await ws.send(json.dumps(request))
             response = await asyncio.wait_for(
                 self._await_response(ws, request["id"]), SUBSCRIBE_TIMEOUT_SECONDS

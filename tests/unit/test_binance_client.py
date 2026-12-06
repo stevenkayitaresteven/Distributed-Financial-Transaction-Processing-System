@@ -27,17 +27,20 @@ from services.exchange_service.app.binance.models import (
     Withdrawal,
     WithdrawalStatus,
 )
+from services.exchange_service.app.binance.signer import HmacSigner, Signer
 from services.exchange_service.app.binance.user_stream import UserDataStream
 from tests.support.fake_binance import FakeBinance, create_app
 
 KEY, SECRET = "test-key", "test-secret"
 
 
-def make(fake: FakeBinance, *, secret: str = SECRET) -> BinanceClient:
+def make(fake: FakeBinance, *, secret: str = SECRET, signer: Signer | None = None) -> BinanceClient:
     http = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=create_app(fake)), base_url="http://binance.test"
     )
-    return BinanceClient(api_key=KEY, api_secret=secret, rest_url="http://binance.test", http=http)
+    return BinanceClient(
+        signer=signer or HmacSigner(KEY, secret), rest_url="http://binance.test", http=http
+    )
 
 
 @pytest.fixture
@@ -202,8 +205,7 @@ async def test_the_user_stream_rings_the_doorbell_on_account_changes(fake):
     async with serve(fake) as ws_url:
         stream = UserDataStream(
             ws_url=ws_url,
-            api_key=KEY,
-            api_secret=SECRET,
+            signer=HmacSigner(KEY, SECRET),
             on_event=rings.append,
             timestamp_ms=fake.now_ms,
         )
@@ -222,8 +224,7 @@ async def test_a_refused_subscription_is_retried_not_fatal(fake):
     async with serve(fake) as ws_url:
         stream = UserDataStream(
             ws_url=ws_url,
-            api_key=KEY,
-            api_secret="wrong",
+            signer=HmacSigner(KEY, "wrong"),
             on_event=lambda _: None,
             timestamp_ms=fake.now_ms,
         )
@@ -236,15 +237,14 @@ async def test_a_refused_subscription_is_retried_not_fatal(fake):
             await stream.stop()
 
 
-def test_the_subscribe_request_is_signed_over_sorted_parameters():
+async def test_the_subscribe_request_is_signed_over_sorted_parameters():
     stream = UserDataStream(
         ws_url="ws://unused",
-        api_key=KEY,
-        api_secret=SECRET,
+        signer=HmacSigner(KEY, SECRET),
         on_event=lambda _: None,
         timestamp_ms=lambda: 1_747_385_641_636,
     )
-    request = stream.subscribe_request()
+    request = await stream.subscribe_request()
     params = request["params"]
     assert request["method"] == "userDataStream.subscribe.signature"
     assert params["signature"] == sign(SECRET, f"apiKey={KEY}&timestamp=1747385641636")
