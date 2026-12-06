@@ -102,7 +102,9 @@ def test_event_log_filters_and_pages_with_a_cursor(gateway: httpx.Client):
 
 def test_live_feed_pushes_a_new_payment_as_it_happens(gateway: httpx.Client):
     url = GATEWAY_URL.replace("http", "ws", 1) + "/v1/events/live"
-    seen: list[dict] = []
+    # Every event is kept: payment.created can arrive before the POST below
+    # returns the payment's id, so filtering as they arrive would drop it.
+    received: list[dict] = []
     ready = threading.Event()
     target: dict[str, str] = {}
 
@@ -122,10 +124,10 @@ def test_live_feed_pushes_a_new_payment_as_it_happens(gateway: httpx.Client):
                 if message["type"] != "event":
                     continue
                 event = message["event"]
-                if event["payload"].get("payment_id") == target.get("id"):
-                    seen.append(event)
-                    if event["event_type"] == "payment.completed":
-                        return
+                received.append(event)
+                completed = event["event_type"] == "payment.completed"
+                if completed and event["payload"].get("payment_id") == target.get("id"):
+                    return
 
         listener = threading.Thread(target=listen)
         listener.start()
@@ -139,7 +141,11 @@ def test_live_feed_pushes_a_new_payment_as_it_happens(gateway: httpx.Client):
         target["id"] = response.json()["id"]
         listener.join(20)
 
-    types = [event["event_type"] for event in seen]
+    types = [
+        event["event_type"]
+        for event in received
+        if event["payload"].get("payment_id") == target["id"]
+    ]
     assert "payment.created" in types, types
     assert "payment.completed" in types, types
 
