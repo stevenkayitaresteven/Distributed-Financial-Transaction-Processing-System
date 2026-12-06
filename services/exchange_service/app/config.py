@@ -6,6 +6,8 @@ and held as ``SecretStr``: they do not appear in logs, reprs or API answers.
 
 from __future__ import annotations
 
+import difflib
+import unicodedata
 from enum import StrEnum
 from typing import Any
 
@@ -35,14 +37,46 @@ DEFAULT_URLS: dict[BinanceEnvironment, tuple[str, str]] = {
 ONE_SETTING_PER_LINE = (
     "BINANCE_ENVIRONMENT=testnet\nBINANCE_API_KEY=<API Key>\nBINANCE_API_SECRET=<Secret Key>"
 )
+# A misspelt environment name is short; a key (64 characters) never is.
+MAX_TYPO_LENGTH = 12
+
+
+def _name_character(char: str) -> str:
+    code = f"U+{ord(char):04X} {unicodedata.name(char, 'unnamed character')}"
+    if char.isprintable() and not char.isspace():
+        return f"{char!r} ({code})"
+    return f"an invisible {code}"
 
 
 def describe_bad_environment(raw: str) -> str:
-    """Why BINANCE_ENVIRONMENT was refused, without repeating what it holds."""
+    """Why BINANCE_ENVIRONMENT was refused, without repeating what it holds.
+
+    The value is a key or a secret more often than not, so it is never shown.
+    Only what cannot belong to a key is named: the environment the value holds
+    or resembles, and stray characters that are neither letters nor digits
+    (Binance keys are made of letters and digits only).
+    """
+    value = raw.strip().casefold()
+    names = [member.value for member in BinanceEnvironment]
+    for name in names:
+        rest = value.replace(name, "", 1)
+        if rest != value and not any(char.isalnum() for char in rest):
+            stray = ", ".join(_name_character(char) for char in dict.fromkeys(rest))
+            return (
+                f"BINANCE_ENVIRONMENT holds {name} plus {stray}, so Binance is off. "
+                f"Leave only {name} after the = sign."
+            )
     if "," in raw or len(raw.split()) > 1:
         return (
             "BINANCE_ENVIRONMENT holds several values on one line, so Binance is off. "
             "Put each setting on its own line in .env."
+        )
+    if len(value) <= MAX_TYPO_LENGTH and (
+        guess := difflib.get_close_matches(value, names, n=1, cutoff=0.75)
+    ):
+        return (
+            f"BINANCE_ENVIRONMENT must be off, testnet or live; did you mean {guess[0]}? "
+            "Binance is off until the value is exactly that."
         )
     return (
         f"BINANCE_ENVIRONMENT must be off, testnet or live; it holds {len(raw)} other "

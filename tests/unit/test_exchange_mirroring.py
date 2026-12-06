@@ -297,7 +297,19 @@ def test_binance_is_off_unless_configured_and_secrets_stay_secret(monkeypatch):
         # Key and secret pasted onto the environment's line, as one comma-separated value.
         ("testnet,KEYKEYKEY123,SECRETSECRET456", "several values on one line"),
         ("testnet KEYKEYKEY123", "several values on one line"),
-        ("production", "must be off, testnet or live"),
+        ("production", "it holds 10 other characters"),
+        # A key that happens to contain an environment's name is still not shown.
+        ("liveKEYKEYKEY123", "it holds 16 other characters"),
+        ("testnet;KEYKEYKEY123", "it holds 20 other characters"),
+        # Stray characters that cannot belong to a key are named, invisible ones too.
+        ("testnet;", "holds testnet plus ';' (U+003B SEMICOLON)"),
+        ("Testnet,", "holds testnet plus ',' (U+002C COMMA)"),
+        ("testnet​", "holds testnet plus an invisible U+200B ZERO WIDTH SPACE"),
+        ('"live', "holds live plus '\"' (U+0022 QUOTATION MARK)"),
+        # Short misspellings get a suggestion, never an echo.
+        ("tesnet", "did you mean testnet?"),
+        ("test-net", "did you mean testnet?"),
+        ("testnet1", "did you mean testnet?"),
     ],
 )
 def test_unreadable_binance_settings_switch_binance_off_without_echoing_them(
@@ -310,8 +322,9 @@ def test_unreadable_binance_settings_switch_binance_off_without_echoing_them(
     assert settings.binance_environment is BinanceEnvironment.OFF
     assert not settings.enabled
     assert says in settings.binance_config_error
-    for secret in ("KEYKEYKEY123", "SECRETSECRET456", "production"):
+    for secret in ("KEYKEYKEY123", "SECRETSECRET456", "production", "tesnet", "test-net"):
         assert secret.lower() not in settings.binance_config_error.lower()
+    assert value not in settings.binance_config_error
 
 
 def test_the_config_error_cannot_be_set_from_outside(monkeypatch):
