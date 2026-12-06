@@ -24,7 +24,7 @@ import httpx
 
 from services.exchange_service.app.binance.client import BinanceClient
 from services.exchange_service.app.binance.user_stream import UserDataStream
-from services.exchange_service.app.config import ExchangeSettings
+from services.exchange_service.app.config import ONE_SETTING_PER_LINE, ExchangeSettings
 from services.exchange_service.app.consumer import handle_ledger_event
 from services.exchange_service.app.models import outbox
 from services.exchange_service.app.reconciliation import Reconciler
@@ -45,6 +45,12 @@ async def on_startup(runtime: ServiceRuntime) -> None:
         trust_env=False,  # internal traffic (to the ledger) never goes through a proxy
     )
     runtime.resources["http"] = http
+    if settings.binance_config_error:
+        logger.warning(
+            settings.binance_config_error,
+            extra={"expected_in_env": ONE_SETTING_PER_LINE.splitlines()},
+        )
+        return
     if not settings.enabled:
         logger.info("Binance integration is off (BINANCE_ENVIRONMENT=off)")
         return

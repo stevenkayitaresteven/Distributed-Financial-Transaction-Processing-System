@@ -7,8 +7,9 @@ and held as ``SecretStr``: they do not appear in logs, reprs or API answers.
 from __future__ import annotations
 
 from enum import StrEnum
+from typing import Any
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, model_validator
 
 from shared.utilities.config import ServiceSettings
 
@@ -29,6 +30,24 @@ DEFAULT_URLS: dict[BinanceEnvironment, tuple[str, str]] = {
         "wss://ws-api.binance.com:443/ws-api/v3",
     ),
 }
+
+
+ONE_SETTING_PER_LINE = (
+    "BINANCE_ENVIRONMENT=testnet\nBINANCE_API_KEY=<API Key>\nBINANCE_API_SECRET=<Secret Key>"
+)
+
+
+def describe_bad_environment(raw: str) -> str:
+    """Why BINANCE_ENVIRONMENT was refused, without repeating what it holds."""
+    if "," in raw or len(raw.split()) > 1:
+        return (
+            "BINANCE_ENVIRONMENT holds several values on one line, so Binance is off. "
+            "Put each setting on its own line in .env."
+        )
+    return (
+        f"BINANCE_ENVIRONMENT must be off, testnet or live; it holds {len(raw)} other "
+        "characters (not shown, in case they are a key), so Binance is off."
+    )
 
 
 class ExchangeSettings(ServiceSettings):
@@ -54,10 +73,29 @@ class ExchangeSettings(ServiceSettings):
     # Reconciliation reads the mirrored balances from the ledger.
     ledger_service_url: str = "http://localhost:8003"
 
-    @field_validator("binance_environment", mode="before")
+    # Why the Binance settings were not understood, if they were not. Derived
+    # here, never read from the environment. The service then runs with
+    # Binance off and says why, instead of refusing to start: one wrong line in
+    # .env must not take the gateway (and the whole platform) down with it.
+    binance_config_error: str | None = None
+
+    @model_validator(mode="before")
     @classmethod
-    def _lower(cls, value: object) -> object:
-        return value.strip().lower() if isinstance(value, str) else value
+    def _check_environment(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = {key: value for key, value in data.items() if key != "binance_config_error"}
+        raw = data.get("binance_environment")
+        if not isinstance(raw, str):
+            return data
+        value = raw.strip().lower()
+        if value in {member.value for member in BinanceEnvironment}:
+            data["binance_environment"] = value
+            return data
+        # Never echo the value: it is a key or a secret more often than not.
+        data["binance_environment"] = BinanceEnvironment.OFF.value
+        data["binance_config_error"] = describe_bad_environment(raw)
+        return data
 
     @property
     def enabled(self) -> bool:

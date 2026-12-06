@@ -117,18 +117,30 @@ function ExchangeActions({ status }: { status: ExchangeStatus }) {
   );
 }
 
+// What .env needs for the Spot Testnet: three lines, never one line with commas.
+const ENV_LINES = ["BINANCE_ENVIRONMENT=testnet", "BINANCE_API_KEY=<API Key>", "BINANCE_API_SECRET=<Secret Key>"].join("\n");
+
 function NotConfigured({ status }: { status: ExchangeStatus }) {
+  const title = status.config_error
+    ? "Binance settings not understood"
+    : status.environment === "off"
+      ? "Binance is off"
+      : "No Binance key configured";
   return (
     <Card>
-      <EmptyState icon={KeyRound} title={status.environment === "off" ? "Binance is off" : "No Binance key configured"}>
-        <p className="mx-auto max-w-xl">{status.guidance}</p>
+      <EmptyState icon={KeyRound} title={title}>
+        {status.config_error ? (
+          <p className="mx-auto max-w-xl text-serious">{status.config_error}</p>
+        ) : (
+          <p className="mx-auto max-w-xl">{status.guidance}</p>
+        )}
         <ol className="mx-auto mt-3 max-w-xl list-decimal space-y-1 pl-5 text-left">
           <li>
             Log in at <span className="font-mono">testnet.binance.vision</span> and generate an HMAC key (play money).
           </li>
           <li>
-            In <span className="font-mono">.env</span>: <span className="font-mono">BINANCE_ENVIRONMENT=testnet</span>,{" "}
-            <span className="font-mono">BINANCE_API_KEY</span>, <span className="font-mono">BINANCE_API_SECRET</span>.
+            In <span className="font-mono">.env</span>, one setting per line:
+            <pre className="mt-1 w-fit rounded-md border border-line bg-page px-3 py-2 text-left font-mono text-xs text-ink">{ENV_LINES}</pre>
           </li>
           <li>
             <span className="font-mono">make up</span>. Or try it offline first: <span className="font-mono">make up-fake-binance</span>.

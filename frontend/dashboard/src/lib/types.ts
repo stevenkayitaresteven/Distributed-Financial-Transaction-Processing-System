@@ -557,6 +557,8 @@ export interface ExchangeStatus {
   venue: string;
   environment: BinanceEnvironment;
   configured: boolean;
+  /** Why the Binance settings in .env were not understood (Binance then stays off). */
+  config_error: string | null;
   read_only_enforced: boolean;
   rest_url: string | null;
   symbols: string[];

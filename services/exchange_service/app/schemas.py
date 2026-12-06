@@ -110,6 +110,7 @@ class ExchangeStatus(BaseModel):
     venue: str
     environment: str  # off, testnet, live
     configured: bool  # environment set and a key provided
+    config_error: str | None  # the Binance settings in .env were not understood
     read_only_enforced: bool  # live: keys that can trade or withdraw are refused
     rest_url: str | None
     symbols: list[str]
