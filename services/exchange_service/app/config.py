@@ -1,7 +1,9 @@
 """Exchange-service settings: which Binance, which key, how often.
 
-The key and secret are read from the environment (``.env``, never committed)
-and held as ``SecretStr``: they do not appear in logs, reprs or API answers.
+The key is held by dftps-signer (``BINANCE_SIGNER_SOCKET``), sealed with the
+owner's passphrase: this service only asks it for signatures. While
+``BINANCE_API_SECRET`` is set in ``.env``, that HMAC key is used instead (the
+original setup), held as ``SecretStr``: never in logs, reprs or API answers.
 """
 
 from __future__ import annotations
@@ -88,6 +90,8 @@ class ExchangeSettings(ServiceSettings):
     binance_environment: BinanceEnvironment = BinanceEnvironment.OFF
     binance_api_key: SecretStr = SecretStr("")
     binance_api_secret: SecretStr = SecretStr("")
+    # dftps-signer's socket. Used unless BINANCE_API_SECRET is set (empty: no signer).
+    binance_signer_socket: str = ""
     # Overrides, e.g. the fake Binance used by tests and CI.
     binance_rest_url: str | None = None
     binance_ws_api_url: str | None = None
@@ -137,9 +141,19 @@ class ExchangeSettings(ServiceSettings):
 
     @property
     def has_credentials(self) -> bool:
+        """An HMAC key and secret in .env (the fallback to the signer)."""
         return bool(
             self.binance_api_key.get_secret_value() and self.binance_api_secret.get_secret_value()
         )
+
+    @property
+    def key_source(self) -> str | None:
+        """Who signs: ``env`` while BINANCE_API_SECRET is set, else ``signer``, else nobody."""
+        if self.has_credentials:
+            return "env"
+        if self.binance_signer_socket:
+            return "signer"
+        return None
 
     @property
     def symbols(self) -> list[str]:

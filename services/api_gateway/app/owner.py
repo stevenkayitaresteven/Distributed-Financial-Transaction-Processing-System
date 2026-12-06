@@ -35,7 +35,12 @@ try:
     from sqlalchemy.pool import NullPool
 
     from services.api_gateway.app.auth import passwords, totp
-    from services.api_gateway.app.auth.service import TOKEN_PREFIX, new_secret_token, token_hash
+    from services.api_gateway.app.auth.service import (
+        TOKEN_PREFIX,
+        digest_id,
+        new_secret_token,
+        token_hash,
+    )
     from services.api_gateway.app.auth.store import AuthStore
 except ModuleNotFoundError as exc:  # an old .venv, from before the owner sign-in
     raise SystemExit(
@@ -187,6 +192,9 @@ async def issue_token(store: AuthStore, path: Path) -> None:
     token = new_secret_token(TOKEN_PREFIX)
     await store.replace_tokens(token_hash=token_hash(token), label="make owner")
     write_token(path, token)
+    await store.audit.append(
+        "api_token_issued", {"token": digest_id(token), "replaces_any_earlier": True}
+    )
 
 
 async def require_owner(store: AuthStore) -> None:
@@ -221,6 +229,7 @@ async def create(store: AuthStore, args: argparse.Namespace) -> None:
     password_hash = await asyncio.to_thread(passwords.hash_password, password)
     if not await store.create_owner(password_hash=password_hash, totp_secret=secret):
         raise OwnerError("Another owner was created at the same moment. Run: make owner-status")
+    await store.audit.append("owner_created", {"by": "make owner"})
     await issue_token(store, args.token_file)
 
     say()
@@ -272,12 +281,14 @@ async def new_password(store: AuthStore, args: argparse.Namespace) -> None:
     password = env_password() if args.from_env else ask_password()
     password_hash = await asyncio.to_thread(passwords.hash_password, password)
     await store.set_password(password_hash=password_hash, now=datetime.now(UTC))
+    await store.audit.append("password_changed", {"sessions_ended": True})
     say("Password changed. Every browser is signed out; sign in again with the new one.")
 
 
 async def sign_out(store: AuthStore, args: argparse.Namespace) -> None:
     await require_owner(store)
     await store.delete_sessions()
+    await store.audit.append("signed_out_everywhere", {})
     say("Every browser is signed out. (The API token still works: make owner-token replaces it.)")
 
 
@@ -291,6 +302,7 @@ async def reset(store: AuthStore, args: argparse.Namespace) -> None:
             raise OwnerError("Nothing was changed.")
     await store.delete_owner()
     args.token_file.unlink(missing_ok=True)
+    await store.audit.append("owner_reset", {"kept": "this audit log"})
     say("The owner is deleted. Create a new one with: make owner")
 
 

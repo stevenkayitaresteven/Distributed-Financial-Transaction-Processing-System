@@ -18,6 +18,7 @@ from services.api_gateway.app.auth.store import (
     lock_duration,
 )
 from services.api_gateway.app.main import app
+from shared.utilities.audit_chain import MemoryAuditLog
 
 
 class FakeAuthStore:
@@ -27,6 +28,7 @@ class FakeAuthStore:
         self.record: OwnerRecord | None = None
         self.sessions: dict[bytes, SessionRecord] = {}
         self.api_tokens: dict[bytes, TokenRecord] = {}
+        self.audit = MemoryAuditLog()
 
     async def owner(self) -> OwnerRecord | None:
         return self.record

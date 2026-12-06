@@ -2,6 +2,9 @@
 
 One run:
 
+0. **Signer**: which key signs (the signer may have been unlocked, locked or
+   given a new key since the last run). Locked: nothing is sent to Binance;
+   the engine checks again every few seconds and syncs once it is unlocked.
 1. **Key check** (live): ``apiRestrictions``. A key that can trade, transfer
    or withdraw blocks the connection: nothing is read with it, nothing synced.
 2. **Snapshot**: ``/api/v3/account``, every asset free + locked. Changes are
@@ -39,6 +42,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.exchange_service.app import activity as act
+from services.exchange_service.app.audit import ExchangeAudit, short
 from services.exchange_service.app.binance import models as bm
 from services.exchange_service.app.binance.client import (
     MAX_PAGE,
@@ -46,8 +50,12 @@ from services.exchange_service.app.binance.client import (
     BinanceClient,
     BinanceError,
     BinanceRateLimitError,
+    SignerError,
+    SignerLockedError,
+    SignerUnavailableError,
     describe,
 )
+from services.exchange_service.app.binance.signer import LOCKED, NO_API_KEY
 from services.exchange_service.app.config import BinanceEnvironment, ExchangeSettings
 from services.exchange_service.app.models import (
     Balance,
@@ -86,6 +94,10 @@ EARLIEST_PLAUSIBLE = datetime(2017, 1, 1, tzinfo=UTC)
 WALLET_TRIGGERS = frozenset(
     {"startup", "api", "rebaseline", "user-stream:subscribed", "user-stream:balanceUpdate"}
 )
+# Waiting for the signer (locked, not up yet): a local check, so it can be frequent,
+# and a sync starts within seconds of make binance-unlock.
+SIGNER_POLL_SECONDS = 5.0
+WAITING_FOR_SIGNER = frozenset({"LOCKED", "NO_SIGNER"})
 
 
 def utcnow() -> datetime:
@@ -95,7 +107,9 @@ def utcnow() -> datetime:
 @dataclass
 class SyncReport:
     trigger: str
-    outcome: str = "OK"  # OK, BLOCKED, ERROR, RATE_LIMITED
+    # OK, BLOCKED, ERROR, RATE_LIMITED; LOCKED (the signer's key is locked),
+    # NO_SIGNER (the signer is not running or holds no usable key yet)
+    outcome: str = "OK"
     detail: str = ""
     new_trades: int = 0
     new_deposits: int = 0
@@ -130,10 +144,12 @@ class SyncEngine:
         runtime: ServiceRuntime,
         client: BinanceClient,
         on_synced: Callable[[], None] = lambda: None,
+        audit: ExchangeAudit | None = None,
     ) -> None:
         self.settings = settings
         self.runtime = runtime
         self.client = client
+        self.audit = audit if audit is not None else ExchangeAudit()
         self._on_synced = on_synced
         self._lock = asyncio.Lock()
         self._wake = asyncio.Event()
@@ -201,9 +217,13 @@ class SyncEngine:
                 await asyncio.sleep(wait_s)
             self._wake.clear()  # triggers that arrived while waiting are served by this run
             await self.run_once(reason)
-            self.next_run_at = utcnow() + timedelta(seconds=interval)
+            waiting = (
+                self.last_report is not None and self.last_report.outcome in WAITING_FOR_SIGNER
+            )
+            wait = min(interval, SIGNER_POLL_SECONDS) if waiting else interval
+            self.next_run_at = utcnow() + timedelta(seconds=wait)
             try:
-                await asyncio.wait_for(self._wake.wait(), timeout=interval)
+                await asyncio.wait_for(self._wake.wait(), timeout=wait)
                 reason = self._reason
             except TimeoutError:
                 reason = "schedule"
@@ -218,6 +238,10 @@ class SyncEngine:
             report = SyncReport(trigger=trigger)
             try:
                 await self._sync(report)
+            except SignerLockedError:
+                report.outcome, report.detail = "LOCKED", LOCKED
+            except SignerUnavailableError as exc:
+                report.outcome, report.detail = "NO_SIGNER", describe(exc)
             except BinanceRateLimitError as exc:
                 self.not_before = time.monotonic() + exc.retry_after
                 report.outcome = "RATE_LIMITED"
@@ -227,9 +251,13 @@ class SyncEngine:
                 )
             except BinanceAuthError as exc:
                 report.outcome = "ERROR"
-                report.detail = (
-                    f"Binance refused the API key ({exc.message or exc.code}). Check the key, "
-                    "its secret, its IP allow-list and that it is a key for this environment."
+                report.detail = f"Binance refused the API key ({exc.message or exc.code}). " + (
+                    "Check that the public key (make binance-status) is the one registered on "
+                    "Binance for this API key, the key's IP allow-list, and that it is a key for "
+                    "this environment."
+                    if self.client.key is not None and self.client.key.key_type == "ed25519"
+                    else "Check the key, its secret, its IP allow-list and that it is a key for "
+                    "this environment."
                 )
             except (BinanceError, ValidationError) as exc:
                 report.outcome = "ERROR"
@@ -241,7 +269,16 @@ class SyncEngine:
             finally:
                 self.running = False
             report.finished_at = utcnow()
-            await self._record(report)
+            previous = self.last_report
+            # While waiting for the signer, the engine checks every few seconds: store
+            # the first such run, not one every few seconds.
+            if not (
+                report.outcome in WAITING_FOR_SIGNER
+                and previous is not None
+                and (previous.outcome, previous.detail) == (report.outcome, report.detail)
+            ):
+                await self._record(report)
+            await self.audit.safely("sync", self._audit_run(report))
             self.last_report = report
             log = logger.info if report.outcome == "OK" else logger.warning
             log(
@@ -258,8 +295,49 @@ class SyncEngine:
                 self._on_synced()
             return report
 
+    async def _audit_run(self, report: SyncReport) -> None:
+        """Into the audit log: a new key or lock state, a new outcome, new activity."""
+        key = self.client.key
+        if key is not None:
+            await self.audit.state(
+                "key",
+                {
+                    "source": key.source,
+                    "key_type": key.key_type,
+                    "api_key": key.fingerprint,
+                    "environment": key.environment,
+                    "locked": key.locked,
+                },
+            )
+        await self.audit.state(
+            "sync_outcome",
+            {"outcome": report.outcome, "detail": short(report.detail), "trigger": report.trigger},
+            compare=["outcome"],
+        )
+        if report.new_trades or report.new_deposits or report.new_withdrawals:
+            await self.audit.record(
+                "mirrored",
+                {
+                    "connection": str(self.connection_id),
+                    "trades": report.new_trades,
+                    "deposits": report.new_deposits,
+                    "withdrawals": report.new_withdrawals,
+                },
+            )
+
     async def _sync(self, report: SyncReport) -> None:
         client = self.client
+        key = await client.refresh_key()
+        if key.locked:
+            raise SignerLockedError(LOCKED)
+        if key.fingerprint is None:
+            raise SignerUnavailableError(NO_API_KEY)
+        if key.environment is not None and key.environment != self.environment.value:
+            raise SignerError(
+                f"The signer's key is for Binance {key.environment}, but "
+                f"BINANCE_ENVIRONMENT={self.environment.value}. Make a key for "
+                f"{self.environment.value} (make binance-key) or change BINANCE_ENVIRONMENT."
+            )
         if client.clock_synced_at is None or time.time() - client.clock_synced_at > (
             CLOCK_RESYNC_SECONDS
         ):
@@ -404,6 +482,9 @@ class SyncEngine:
 
     async def _ensure_connection(self) -> Connection:
         db = self.runtime.require_db()
+        fingerprint = self.client.fingerprint
+        if fingerprint is None:
+            raise SignerUnavailableError(NO_API_KEY)
         for _attempt in range(2):
             try:
                 async with db.session_factory() as session, session.begin():
@@ -411,16 +492,18 @@ class SyncEngine:
                         select(Connection).where(
                             Connection.venue == act.VENUE,
                             Connection.environment == self.environment.value,
-                            Connection.key_fingerprint == self.client.fingerprint,
+                            Connection.key_fingerprint == fingerprint,
                             Connection.status != ConnectionStatus.RETIRED.value,
                         )
                     )
+                    created = connection is None
                     if connection is None:
+                        await self._retire_replaced(session, fingerprint)
                         connection = Connection(
                             id=uuid4(),
                             venue=act.VENUE,
                             environment=self.environment.value,
-                            key_fingerprint=self.client.fingerprint,
+                            key_fingerprint=fingerprint,
                             label=self.settings.account_label,
                             status=ConnectionStatus.PENDING.value,
                             status_detail="Waiting for the first sync.",
@@ -430,10 +513,35 @@ class SyncEngine:
                             unmirrored_assets=[],
                         )
                         session.add(connection)
+                if created:
+                    self.runtime.notify_outbox()  # a replaced mirror was retired
                 return connection
             except IntegrityError:
                 continue  # another instance created it at the same moment: read it
         raise RuntimeError("could not create the exchange connection")
+
+    async def _retire_replaced(self, session: AsyncSession, fingerprint: str) -> None:
+        """A new API key for this environment replaces the previous mirror (one Binance
+        account per stack): retire it, as a rebaseline would, so two mirrors of the same
+        account are never both counted. The ledger keeps its accounts and history."""
+        previous = await session.scalars(
+            select(Connection)
+            .where(
+                Connection.venue == act.VENUE,
+                Connection.environment == self.environment.value,
+                Connection.key_fingerprint != fingerprint,
+                Connection.status != ConnectionStatus.RETIRED.value,
+            )
+            .with_for_update()
+        )
+        for connection in previous:
+            await self._set_status(
+                session,
+                connection,
+                ConnectionStatus.RETIRED,
+                f"Replaced by API key {fingerprint} on {utcnow():%Y-%m-%d %H:%M} "
+                "UTC; history kept.",
+            )
 
     async def _update_connection(
         self,
@@ -455,11 +563,24 @@ class SyncEngine:
     async def _set_status(
         self, session: AsyncSession, connection: Connection, status: ConnectionStatus, detail: str
     ) -> None:
-        """Change the status; a change (not a repeat) is announced on ``dfps.exchange``."""
-        changed = connection.status != status.value
+        """Change the status; a change (not a repeat) is announced on ``dfps.exchange``
+        and written to the audit log, in the same transaction."""
+        was = connection.status
+        changed = was != status.value
         connection.status = status.value
         connection.status_detail = detail[:500]
         if changed:
+            await self.audit.record(
+                "connection",
+                {
+                    "connection": str(connection.id),
+                    "environment": connection.environment,
+                    "status": status.value,
+                    "was": was,
+                    "detail": short(detail),
+                },
+                using=session,
+            )
             event = build_event(
                 EXCHANGE_CONNECTION_CHANGED,
                 ExchangeConnectionChanged(

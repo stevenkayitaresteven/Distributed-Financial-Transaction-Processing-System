@@ -2,9 +2,14 @@
 
 It behaves like Binance where DFTPS depends on it:
 
-* SIGNED endpoints check the ``X-MBX-APIKEY`` header, the HMAC-SHA256
-  signature over the exact query string, and that ``timestamp`` is within
-  ``recvWindow`` of the server clock (-2015, -1022, -1021 otherwise);
+* SIGNED endpoints check the ``X-MBX-APIKEY`` header, the signature over the
+  exact query string, and that ``timestamp`` is within ``recvWindow`` of the
+  server clock (-2015, -1022, -1021 otherwise). Two key types, as on Binance:
+  HMAC-SHA256 (``FAKE_BINANCE_API_KEY`` + ``_SECRET``, hex signatures) and
+  Ed25519 (base64 signatures, percent-encoded in the query). An Ed25519 key is
+  "registered" with ``POST /fake/api-keys`` (its public key PEM), like
+  Binance's "Register Public Key"; the API key it returns names the public key
+  itself, so the fake keeps no state for it and survives restarts;
 * every response carries ``X-MBX-USED-WEIGHT-1M``;
 * the WebSocket API at ``/ws-api/v3`` accepts
   ``userDataStream.subscribe.signature`` and pushes ``outboundAccountPosition``
@@ -23,6 +28,8 @@ Run it standalone (the Compose override does this)::
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import contextlib
 import hashlib
 import hmac
@@ -31,11 +38,16 @@ import os
 import time
 from decimal import Decimal
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, unquote
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+
+from tests.support import ed25519_ref
+
+# An Ed25519 API key here is this prefix plus the public key in hex.
+ED25519_KEY_PREFIX = "fakeEd25519"
 
 SYMBOLS = {
     "BTCUSDT": ("BTC", "USDT"),
@@ -255,13 +267,41 @@ class FakeBinance:
         self.weight_used += weight
         return self.weight_used
 
+    @staticmethod
+    def ed25519_public_key(api_key: str) -> bytes | None:
+        if not api_key.startswith(ED25519_KEY_PREFIX):
+            return None
+        try:
+            public = bytes.fromhex(api_key.removeprefix(ED25519_KEY_PREFIX))
+        except ValueError:
+            return None
+        return public if len(public) == 32 else None
+
+    def signature_valid(self, api_key: str, payload: str, signature: str) -> bool | None:
+        """None: unknown API key. ``signature`` as sent: hex (HMAC) or base64 (Ed25519)."""
+        if api_key == self.api_key:
+            expected = hmac.new(
+                self.api_secret.encode(), payload.encode(), hashlib.sha256
+            ).hexdigest()
+            return hmac.compare_digest(signature, expected)
+        public = self.ed25519_public_key(api_key)
+        if public is None:
+            return None
+        try:
+            raw = base64.b64decode(signature, validate=True)
+        except (binascii.Error, ValueError):
+            return False
+        return len(raw) == 64 and ed25519_ref.verify(public, payload.encode(), raw)
+
     def check_signed(self, request: Request) -> JSONResponse | None:
-        if request.headers.get("X-MBX-APIKEY") != self.api_key:
-            return _error(401, -2015, "Invalid API-key, IP, or permissions for action.")
+        api_key = request.headers.get("X-MBX-APIKEY", "")
         raw = request.url.query
         payload, _, signature = raw.rpartition("&signature=")
-        expected = hmac.new(self.api_secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
-        if not payload or not hmac.compare_digest(signature, expected):
+        # Ed25519 signatures are base64, percent-encoded in the query; hex is unchanged.
+        valid = self.signature_valid(api_key, payload, unquote(signature))
+        if valid is None:
+            return _error(401, -2015, "Invalid API-key, IP, or permissions for action.")
+        if not payload or not valid:
             return _error(400, -1022, "Signature for this request is not valid.")
         params = dict(parse_qsl(payload))
         try:
@@ -308,6 +348,10 @@ class StatusIn(BaseModel):
 class AdjustIn(BaseModel):
     asset: str
     delta: str
+
+
+class PublicKeyIn(BaseModel):
+    public_key_pem: str
 
 
 class RateLimitIn(BaseModel):
@@ -450,12 +494,10 @@ def create_app(fake: FakeBinance | None = None) -> FastAPI:
                     continue
                 signed = {k: v for k, v in params.items() if k != "signature"}
                 payload = "&".join(f"{k}={signed[k]}" for k in sorted(signed))
-                expected = hmac.new(
-                    fake.api_secret.encode(), payload.encode(), hashlib.sha256
-                ).hexdigest()
-                if params.get("apiKey") != fake.api_key or not hmac.compare_digest(
-                    str(params.get("signature", "")), expected
-                ):
+                valid = fake.signature_valid(
+                    str(params.get("apiKey", "")), payload, str(params.get("signature", ""))
+                )
+                if not valid:
                     await websocket.send_text(
                         json.dumps(
                             {
@@ -511,6 +553,15 @@ def create_app(fake: FakeBinance | None = None) -> FastAPI:
     async def fake_adjust(body: AdjustIn) -> dict[str, str]:
         fake.adjust_unmirrored(body.asset, body.delta)
         return {"status": "adjusted"}
+
+    @app.post("/fake/api-keys")
+    async def fake_register_public_key(body: PublicKeyIn) -> Any:
+        """Binance's "Register Public Key": the API key for an Ed25519 public key."""
+        try:
+            public = ed25519_ref.public_key_from_pem(body.public_key_pem)
+        except ValueError as exc:
+            return _error(400, -1102, f"Not an Ed25519 public key: {exc}")
+        return {"api_key": ED25519_KEY_PREFIX + public.hex(), "key_type": "ed25519"}
 
     @app.post("/fake/rate-limit")
     async def fake_rate_limit(body: RateLimitIn) -> dict[str, int]:

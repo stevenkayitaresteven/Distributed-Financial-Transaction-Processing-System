@@ -26,6 +26,12 @@ in with a password and a 6-digit code from an authenticator app, and the gateway
 everyone else, on every route and the live WebSocket. Only the gateway and the dashboard
 listen, on 127.0.0.1. See [Private: one owner](#private-one-owner).
 
+**Its Binance key never reaches the Python services.** `dftps-signer`, a small Rust program
+with no network, holds it sealed under your passphrase (Argon2id + XChaCha20-Poly1305),
+signs DFTPS's read-only Binance requests with Ed25519 and refuses everything else. Every
+sign-in, sync and use of the key goes into a hash-chained, append-only audit log. See
+[The Binance key](#the-binance-key-dftps-signer) and [Audit logs](#audit-logs).
+
 ![The Overview page: customer balances, volume, outcomes, ledger integrity and risk alerts, updated live](docs/screenshots/overview.webp)
 
 ---
@@ -42,7 +48,7 @@ listen, on 127.0.0.1. See [Private: one owner](#private-one-owner).
           +--------------+--------------+-----------------+
           |              |              |                 |
           v              v              v                 v
-    PAYMENT SERVICE  ACCOUNT SERVICE  AUTH SERVICE*  EXCHANGE SERVICE <--- BINANCE SPOT
+    PAYMENT SERVICE  ACCOUNT SERVICE  AUTH SERVICE*  EXCHANGE SERVICE** <- BINANCE SPOT
           |              |              |                 |              read-only: REST +
           +--------------+--------------+-----------------+              user data stream
                          |
@@ -66,6 +72,8 @@ listen, on 127.0.0.1. See [Private: one owner](#private-one-owner).
 
     * The gateway answers only DFTPS's owner: a session (password + authenticator
       code) or the owner's API token. The services publish no port of their own.
+   ** Its Binance requests are signed by dftps-signer (Rust, no network), which
+      holds the key sealed and signs read-only requests only.
 ```
 
 | Service | Port (127.0.0.1) | PostgreSQL schema | Responsibility |
@@ -79,6 +87,7 @@ listen, on 127.0.0.1. See [Private: one owner](#private-one-owner).
 | `settlement-service` | none | `settlement` | Settlement and reconciliation (later phase) |
 | `notification-service` | none | `notifications` | Tells both parties what happened; publishes `notification.sent` (webhooks later) |
 | `exchange-service` | none | `exchange` | Mirrors one Binance Spot account into the ledger (read-only), reconciles it, listens to Binance's user data stream |
+| `signer` | none (no network at all) | none: a sealed key file | `dftps-signer` (Rust): holds the Binance key and signs exchange-service's read-only Binance requests, over a Unix socket |
 
 The services publish no port: nothing reaches them except through the gateway, which
 answers only the owner. The gateway's interactive API docs are at
@@ -98,7 +107,9 @@ http://localhost:8000/docs once you are signed in to the dashboard in the same b
 | Frontend | React 19 + TypeScript, Vite, Tailwind CSS 4 | Operations dashboard |
 | Frontend data | TanStack Query, Recharts, Lucide icons | Server state and live invalidation, charts, icons |
 | Web server | nginx (unprivileged image) | Serves the dashboard; proxies the API and the WebSocket |
-| Exchange | Binance Spot REST and WebSocket API (`httpx`, `websockets`), HMAC-SHA256 signing | External venue, mirrored read-only |
+| Exchange | Binance Spot REST and WebSocket API (`httpx`, `websockets`), Ed25519 request signatures | External venue, mirrored read-only |
+| Key custody | Rust (`dftps-signer`): `ed25519-dalek`, Argon2id and XChaCha20-Poly1305 (RustCrypto), `tokio`, `zeroize` | The Binance key, sealed at rest; signs read-only requests and nothing else |
+| Audit logs | SHA-256 hash chains, append-only PostgreSQL tables, heads kept outside the database | Tamper-evident record of sign-ins, syncs and every use of the key |
 | Owner sign-in | Argon2id (`argon2-cffi`, RFC 9106), TOTP (RFC 6238), HttpOnly SameSite=Strict session cookie, SHA-256-hashed tokens | One private owner; nobody else gets in |
 | Testing | Pytest, Vitest, Playwright | Backend, frontend unit and browser end-to-end tests |
 | Later phases | PyTorch, Prometheus + Grafana | Fraud model, monitoring |
@@ -147,13 +158,15 @@ account, start the stack with `make up-fake-binance` instead (see
   PASS  Redis Streams fan-out (payment -> 3 consumers) consumed by all groups (~0.7ms each)
   PASS  Payment flow (outbox -> ledger -> payment -> notification) deposit + transfer completed in 162ms; 2 notified; books balance
   PASS  Risk engine scores the payment (shadow mode) rules-v1: score 0.00 (LOW), recommendation: No action
-  PASS  Exchange mirror (Binance -> ledger, reconciled) Binance testnet: 4 assets reconciled with the ledger, user stream SUBSCRIBED
+  PASS  Exchange mirror (Binance -> ledger, reconciled) Binance testnet: 3 assets reconciled with the ledger, user stream SUBSCRIBED
+  PASS  Audit logs (hash chains intact) sign-ins 7 entries, exchange 13 entries, key use 14 entries: all intact (make audit checks every entry)
   PASS  Dashboard (nginx -> gateway, same-origin WebSocket) app shell + API + live WebSocket via http://localhost:3000
 
-12/12 checks passed
+13/13 checks passed
 ```
 
-With Binance off (the default), the exchange check passes as "not configured".
+With Binance off (the default), the exchange check passes as "not configured". With a
+Binance key that is still locked, it fails and says `make binance-unlock`.
 
 `make demo` output (account and payment IDs shortened):
 
@@ -223,7 +236,8 @@ burst of payouts, an amount far above an account's habit) and three that are dec
 ```
 
 Other targets: `make ps`, `make logs`, `make psql`, `make redis-cli`, `make migrate`,
-`make exchange-status`, `make exchange-sync`, `make exchange-rebaseline`, `make down`,
+`make exchange-status`, `make exchange-sync`, `make exchange-rebaseline`, `make audit`,
+`make binance-status`, `make down`,
 `make clean` (also deletes volumes). Run `make help` for the list.
 
 ### Python virtual environment
@@ -262,6 +276,31 @@ docker build --secret id=extra_ca,src=/path/to/ca-bundle.pem \
 ```bash
 docker compose up --no-build --detach --wait
 ```
+
+### Upgrading to the Binance signer and audit logs
+
+```bash
+git pull
+make up        # builds dftps-signer (Rust, inside Docker); migrate adds the two audit_log tables
+make audit     # the audit logs start now: nothing before the upgrade is in them
+```
+
+Nothing changes until you move your Binance key into the signer: while
+`BINANCE_API_SECRET` is set in `.env`, DFTPS keeps signing with it as before, and the
+Security page says the key is in `.env`. To move it:
+
+1. **A new Ed25519 key (recommended).** `make binance-key` makes it, prints its public key
+   and asks for a passphrase. Register the public key on Binance (testnet: "Register
+   Public Key"; live: Create API > Self-generated, reading only, restricted to your IP)
+   and paste the API key Binance shows you.
+2. Delete the `BINANCE_API_KEY` and `BINANCE_API_SECRET` values from `.env`, then
+   `make up`, then `make binance-unlock` (after every start of DFTPS from now on).
+3. A new API key is a new connection: the old mirror is retired and its history stays in
+   the ledger; the new one opens from Binance's current balances. Delete the old HMAC key
+   on Binance.
+
+To keep your existing HMAC key instead (the mirror then carries on unchanged):
+`make binance-key-import`, then step 2.
 
 ### Upgrading to the private, single-owner DFTPS
 
@@ -320,6 +359,10 @@ removes the old `account-migrate` container, which the `migrate` job replaces.
 | Exchange page: `Mismatch` | Binance's balance changed without a mirrored movement: Earn, Convert, dust, a pair not in `BINANCE_SYMBOLS`, or a testnet reset (restarting the in-memory fake does the same). The difference is shown per asset and never absorbed. Once you accept Binance's balance, `make exchange-rebaseline` (or **Rebaseline** on the page) starts a new mirror. |
 | Exchange page: `Blocked` | On live, the API key can do more than read (trade, transfer or withdraw). Create a new key with only "Enable Reading", put it in `.env` and run `make up`. |
 | Exchange page: `Binance settings not understood`, or `make verify`: `Binance settings in .env` | `BINANCE_ENVIRONMENT` holds something other than `off`, `testnet` or `live`: usually the key and secret were typed on its line, separated by commas. Put each setting on its own line (see [Connect the Binance Spot Testnet](#binance-exchange-mirror)) and run `make up`. The message names stray punctuation or an invisible character pasted with the value (for example `U+200B ZERO WIDTH SPACE`) and suggests the name you probably meant; `sed -i 's/^BINANCE_ENVIRONMENT=.*/BINANCE_ENVIRONMENT=testnet/' .env` rewrites the line cleanly. Until then Binance stays off; anything that could be part of a key is never logged or shown. |
+| Exchange page: `Key locked`, or `make verify`: `the Binance key is locked` | The signer starts locked after every start of DFTPS (and after `make binance-lock`). `make binance-unlock`. Nothing is signed or synced until then; the next sync catches up. |
+| `make binance-unlock`: `wrong passphrase`, then `Too many wrong passphrases` | From the third wrong passphrase in a row, each attempt waits (1 second, doubling, up to 5 minutes). A lost passphrase cannot be recovered, by design: `make binance-key-delete`, delete the key on Binance, `make binance-key`. |
+| Exchange page: `No usable key` | The detail says which: no key yet (`make binance-key`), no API key entered for it (`make binance-api-key`), or the signer is not running (`make ps`; `docker compose logs signer` says why). |
+| `make audit`: `CHANGED` | An entry of that log was changed, removed or rewritten since it was written (or since an earlier `make audit`). The message names the first entry that differs. A log cannot be repaired, which is the point: keep the output, and find out what wrote to the database or the signer's volume. After `docker compose down -v` (it deletes every volume), the logs are gone for real: move `.dftps/audit-anchors.jsonl` aside. `make clean` does that for the two logs it deletes. |
 | Exchange page: `Error` or `Rate limited` | The detail names the cause: usually a wrong key or secret, or the wrong environment for the key (a testnet key on live). When Binance's request weight is used up, DFTPS sends nothing until the `Retry-After` Binance gave, then resumes on its own. |
 | Start over from an empty database | `make clean` (deletes the volumes), then `make up`. |
 
@@ -363,8 +406,100 @@ SHA-256 hashes of 256-bit random values, so a copy of the database signs nobody 
 code is accepted once (RFC 6238 replay protection), and after 5 wrong attempts in a row
 sign-in pauses: 1 minute, then doubling, up to an hour.
 
+Every sign-in, failed attempt (and the pause it caused), sign-out, password change, new API
+token, sign-out everywhere and reset is written to the owner's audit log, with the
+browser's address and user agent. A session or token shows there only as the first 12 hex
+digits of its SHA-256. See [Audit logs](#audit-logs).
+
 Only the gateway (8000) and the dashboard (3000) publish a port, on 127.0.0.1. Keep it
-that way: DFTPS holds your Binance keys and is meant for this computer.
+that way: DFTPS mirrors your Binance account and is meant for this computer.
+
+## The Binance key: dftps-signer
+
+DFTPS's Binance key is in one place: `dftps-signer`, a small Rust program in a container
+of its own. exchange-service sends it the request it wants to make; the signer checks it
+against a fixed list of reads, signs it, and sends back the signature. The private key never
+leaves the signer: not to Python, not to the database, not to a log.
+
+```
+exchange-service --(Unix socket: "sign GET /api/v3/account ...")--> dftps-signer
+                 <--(the signature, or a refusal)-------------------  no network, read-only
+                                                                      filesystem, no capabilities
+```
+
+```bash
+make binance-key          # a new Ed25519 key: prints the public key for Binance, asks for the API key, seals it
+make binance-unlock       # after every start of DFTPS: your passphrase opens the key, in the signer's memory only
+make binance-status       # which key, locked or not, and what it may sign
+make binance-lock         # lock now: nothing is signed until the next unlock
+make binance-api-key      # enter the API key later, if Binance had not shown it yet
+make binance-public-key   # print the public key again
+make binance-passphrase   # re-seal the key under a new passphrase
+make binance-key-import   # seal an existing HMAC key and secret instead (then empty them in .env)
+make binance-key-delete   # delete the sealed key (delete it on Binance too)
+make binance-audit        # the newest entries of the key-use log
+```
+
+The commands ask for what they need and echo nothing. Never paste a key, secret or
+passphrase anywhere else: not into `.env`, a chat, an issue or a screenshot.
+
+| Layer | What protects the key |
+|---|---|
+| **Ed25519, made in the signer** | Binance only ever gets the public key. With an HMAC key, Binance holds the same secret you do; with Ed25519 nothing it holds can sign for you, and a signature does not reveal the key. Binance's own documentation recommends Ed25519 and calls HMAC keys deprecated. |
+| **Sealed at rest** | The key file is encrypted with XChaCha20-Poly1305 under a key derived from your passphrase (12 characters or more) with Argon2id: RFC 9106's recommended 64 MiB, 3 passes and 4 lanes, a random salt per file. The whole header is authenticated, so changing any byte, or asking for weaker Argon2 settings, makes opening fail. A copy of the volume or a backup is useless without the passphrase. |
+| **Locked after every start** | The opened key exists only in the signer's memory, after `make binance-unlock`, and is wiped (`zeroize`) on lock and on exit. Unlocking automatically would mean storing the passphrase next to the sealed key, which undoes the sealing. |
+| **Signs reads only** | The signer's own allowlist: `/api/v3/account`, `/api/v3/myTrades`, deposit and withdrawal history, the key's `apiRestrictions`, and the user data stream subscription; a signed request is valid for at most 60 seconds. An order, a transfer or a withdrawal is refused and logged, whatever the key may do on Binance, even if the rest of DFTPS were taken over. Changing that means changing `signer/src/policy.rs` and rebuilding. |
+| **Isolated** | No network at all (`network_mode: none`), a read-only filesystem, every capability dropped, its own user. Only exchange-service's group can open its socket, and only the signer's own user (`make binance-*`) may unlock or lock it, checked with the socket's peer credentials: exchange-service cannot try passphrases. From the third wrong passphrase in a row, each attempt waits, up to 5 minutes. |
+| **Every use is logged** | Started, unlocked, wrong passphrase, locked, signatures (counted per endpoint every 10 minutes), every refusal, every change to the key: the key-use log, hash-chained, in the signer's volume (see [Audit logs](#audit-logs)). |
+
+`make clean` keeps the sealed key: it deletes the database, not the signer's volume.
+`docker compose down -v` deletes every volume, the sealed key included; you would then
+make and register a new one. With the fake Binance (`make up-fake-binance`), the signer
+keeps a separate key for the fake, in files of its own, and never touches yours.
+
+## Audit logs
+
+DFTPS keeps three logs of what happened to it. Each is a hash chain: every entry holds
+the SHA-256 of the one before it, so changing, removing or reordering an entry breaks every
+link after it, and the check names the first entry that differs.
+
+| Log | Where | What it records |
+|---|---|---|
+| `owner` | PostgreSQL, `auth.audit_log` | Sign-ins, failed attempts and pauses, sign-outs, password changes, new API tokens, sign-out everywhere, owner created or reset |
+| `exchange` | PostgreSQL, `exchange.audit_log` | Which Binance key is in use and whether it is locked, each change of sync outcome, new activity mirrored, connection and reconciliation status changes |
+| `signer` | the signer's volume | Every unlock, wrong passphrase, lock and key change, signatures per endpoint, every refusal |
+
+```bash
+make audit        # check every entry of all three logs, and keep their heads
+```
+
+```
+owner     intact        7 entries  head 9b09e1804331a4b2...
+exchange  intact       13 entries  head 35fd7d7b4569e98e...
+signer    intact       14 entries  head 0b51cdb8157b90b6...
+
+Heads kept in .dftps/audit-anchors.jsonl; the next make audit checks them.
+```
+
+- **Append-only in PostgreSQL itself**: a trigger refuses `UPDATE`, `DELETE` and
+  `TRUNCATE` on both tables, as for the ledger. An entry about a state change (a
+  connection or a reconciliation status) is written in the same transaction as the change,
+  so neither exists without the other. Appends are serialised with an advisory lock.
+- **Heads kept outside**: a chain only shows a change made inside it; whoever can write
+  the database could recompute every hash after a change. So `make audit` keeps each
+  chain's newest entry in `.dftps/audit-anchors.jsonl` and checks, every time, that the
+  entries seen by earlier runs are still there, unchanged. To catch even a rewrite of
+  everything, copy the heads it prints somewhere off this computer now and then.
+- **One format for all three**, the signer's:
+  `hash = SHA-256(prev || {"seq":N,"at":"...","event":"...","detail":{...}})`, with compact,
+  key-sorted JSON and no floats, so one verifier checks the three, and the Rust signer
+  checks a chain written by Python (tested both ways).
+- **Never logged**: passwords, codes, passphrases, keys, secrets, whole session tokens.
+
+The dashboard's **Security** page shows the Binance key (type, fingerprint, where it is
+held, locked or not, its public key), whether each log is intact, and their newest entries.
+The API: `GET /v1/audit` (the owner log) and `GET /v1/exchange/audit` (exchange and signer).
+`make verify` checks the chains too.
 
 ## Dashboard
 
@@ -398,6 +533,7 @@ milliseconds of the money moving.
 | | **Reports** | Daily and monthly volume, outcome ratios, settlement latency, and the reconciliation of completed payments against posted ledger transactions; every table exports to CSV |
 | System | **Infrastructure** | Health and an hour of availability for the gateway, seven services, PostgreSQL and Redis; requests, errors and p95 latency per service; each Redis stream with its consumer groups' lag and pending messages |
 | | **Event Logs** | Every event on the bus, newest first, filtered by stream, type, payment, account or correlation ID |
+| | **Security** | The Binance key (Ed25519 or HMAC, in the signer or in `.env`, locked or not, its public key), whether each audit log is intact, and the newest entries of the owner, exchange and signer logs |
 | | **Settings** | Live updates on or off, the fallback refresh interval and the default currency; kept in this browser only |
 
 The top bar searches owners, account IDs and payment IDs (press `/`), and shows whether
@@ -527,19 +663,21 @@ ledger.
 | `testnet` | The Binance Spot Testnet (testnet.binance.vision): play money. Balances and trades are mirrored; the testnet has no deposits or withdrawals |
 | `live` | Your real account, with a **read-only key**. Before every sync DFTPS reads the key's permissions (`apiRestrictions`); a key that can trade (spot, margin, futures, options), transfer or withdraw blocks the connection until it is replaced. Permissions are checked every time because they can be changed on Binance's website at any moment |
 
-The key and secret are read from `.env` (which git ignores) and held as secrets: never
-logged, never returned by the API, never stored. The database and the dashboard show
-only a fingerprint, the first 16 hex digits of the key's SHA-256.
+The key is held by `dftps-signer` (see [The Binance key](#the-binance-key-dftps-signer)):
+exchange-service asks it to sign each request and never sees the key. The database and the
+dashboard show only a fingerprint, the first 16 hex digits of the API key's SHA-256. Until
+the signer is unlocked nothing is synced, and the Exchange page says the key is locked.
 
 **Try it without a Binance account.** `tests/support/fake_binance.py` is an offline
-Binance: the REST endpoints and the WebSocket API that DFTPS uses, with the same HMAC
-signature check, timestamp window, request-weight headers and key permissions.
+Binance: the REST endpoints and the WebSocket API that DFTPS uses, with the same signature
+checks (Ed25519 and HMAC), timestamp window, request-weight headers and key permissions.
 
 ```bash
 make up-fake-binance            # the stack, with exchange-service on the fake Binance
 ```
 
-It replaces `make up`: running `make up` afterwards removes the fake's container and puts
+It replaces `make up`, and gives the signer an Ed25519 key for the fake, registered and
+unlocked. Running `make up` afterwards removes the fake's container and puts
 exchange-service back on what `.env` says (`BINANCE_ENVIRONMENT`, off by default). The
 ledger keeps what was mirrored. Open http://localhost:3000/exchange, then make something
 happen:
@@ -557,19 +695,20 @@ its account in memory, so restarting its container is a "testnet reset".
 
 **Connect the Binance Spot Testnet.**
 
-1. Log in at https://testnet.binance.vision with GitHub and choose "Generate HMAC_SHA256 Key".
-2. In `.env`, one setting per line (never paste the key or secret anywhere else):
+1. In `.env`, set `BINANCE_ENVIRONMENT=testnet`, on its own line. Leave `BINANCE_API_KEY`
+   and `BINANCE_API_SECRET` empty: the key goes into the signer, not into `.env`.
+2. `make up`, then `make binance-key`. Choose a passphrase (12 characters or more; it
+   seals the key, and nobody can recover it for you). It prints a public key.
+3. Log in at https://testnet.binance.vision with GitHub, choose "Register Public Key",
+   paste the public key, and give it reading permission only if you are asked.
+4. Paste the API key Binance shows at the `make binance-key` prompt. The key is sealed and
+   unlocked; `make exchange-status` shows the first sync.
+5. After every start of DFTPS (`make up`, a reboot): `make binance-unlock`.
 
-   ```bash
-   BINANCE_ENVIRONMENT=testnet
-   BINANCE_API_KEY=<API Key>
-   BINANCE_API_SECRET=<Secret Key>
-   ```
-
-3. `make up`, then `make exchange-status`.
-
-For `live`, create a new key on Binance with only "Enable Reading" ticked and restrict it
-to your IP address.
+For `live`: `BINANCE_ENVIRONMENT=live`, `make binance-key` (it replaces the testnet key
+after asking), and on binance.com: Account > API Management > Create API >
+Self-generated. Paste the public key, enable reading only (no trading, no withdrawals),
+and restrict the key to your IP address.
 
 **Korea.** Binance is not a virtual asset service provider registered with Korea's
 Financial Intelligence Unit (KoFIU). Do not use DFTPS to offer Binance-backed services
@@ -728,7 +867,7 @@ through every event as its `correlation_id`.
 | **Argon2id from the reference C implementation** | Memory-hard (64 MiB per guess), the RFC 9106 recommendation, through `argon2-cffi`, which binds the Password Hashing Competition's own code. Weaker hashes are upgraded at the next sign-in. |
 | **Origin and Host checks instead of CSRF tokens** | SameSite=Strict already keeps the cookie off other sites' requests; checking `Origin` against `Host` on every state-changing request and WebSocket handshake covers the rest, and the Host allowlist stops DNS rebinding. Scripts that send the bearer token are not browsers and are not checked. |
 | **The services publish no port** | The gateway's check is the only door: there is no way around it on 127.0.0.1:8001-8007. |
-| **No custom cryptography** | Binance fixes its own protocol (TLS, plus HMAC-SHA256, RSA or Ed25519 request signatures). DFTPS uses standard, audited algorithms through maintained libraries: hand-rolled ciphers or protocols would only be weaker. |
+| **No custom cryptography** | Binance fixes its own protocol (TLS, plus HMAC-SHA256, RSA or Ed25519 request signatures). DFTPS uses standard algorithms (Ed25519, Argon2id, XChaCha20-Poly1305, SHA-256) through maintained libraries, several with public third-party audits: home-made ciphers or protocols would only be weaker. |
 
 ### Phase 4: an exchange as external financial infrastructure
 
@@ -742,6 +881,17 @@ through every event as its `correlation_id`.
 | **The user data stream is a doorbell, not a source** | A WebSocket event only says "something changed"; the sync then reads REST, the one source of truth. A dropped or duplicated WebSocket message cannot corrupt the books, and the scheduled sync covers a dead socket. The dashboard's live feed works the same way. |
 | **A connection per key; rebaseline instead of edit** | Ledger account IDs are derived (uuid5) from the connection, asset and role, so both services agree without asking each other. A rebaseline retires a connection and opens new accounts; the ledger stays append-only and the old mirror stays auditable. |
 | **A fake Binance for tests and demos** | It checks signatures, timestamps and key permissions like Binance does, so CI runs the whole flow offline and no test ever touches a real account. |
+
+### The Binance key and the audit logs
+
+| Decision | Why |
+|---|---|
+| **A separate signer, the only holder of the key** | The Python services, the database and the logs never see the key, so a bug or a compromise there leaks nothing that can sign. The signer is small, does one thing, and has no network to send a key anywhere. |
+| **Rust, not C or C++** | The signer reads requests from another process and holds a secret: exactly where C's buffer overflows and use-after-free bugs hurt most. Rust gives the same control over memory (no garbage collector leaving copies of the key, `zeroize` on drop) with memory safety checked by the compiler. The owner's password hashing keeps the reference C Argon2 through `argon2-cffi`, a narrow, well-reviewed binding. |
+| **Ed25519 over HMAC** | With HMAC, Binance stores the same secret that signs; with Ed25519 it stores only the public key. Signatures are deterministic, so there is no per-signature random number to get wrong. Binance recommends Ed25519 and has deprecated HMAC keys; an HMAC key you already have still works (`make binance-key-import`). |
+| **Read-only enforced where the key is** | The allowlist is in the signer, so even a fully taken-over exchange-service can only get account reads signed. On live, DFTPS also refuses a key that Binance says can trade or withdraw: two independent checks. |
+| **A passphrase at every start** | Unattended unlocking would put the passphrase on disk next to the sealed key. The cost is `make binance-unlock` after a restart; no activity is lost, the next sync catches up. |
+| **Tamper-evident logs, not just logs** | A hash chain shows any change to an entry, append-only triggers stop the ordinary ways of making one, and heads kept outside the database catch a rewrite of a whole log. One format and one verifier for all three logs. |
 
 ### Phase 3: watching money move
 
@@ -805,12 +955,13 @@ crashing after debiting Account A but before crediting Account B.
 │   ├── risk_service/           rules-v1 risk scoring in shadow mode, assessments API
 │   ├── settlement_service/
 │   ├── notification_service/   messages to both parties of a payment
-│   └── exchange_service/       Binance mirror: client, sync engine, user data stream, reconciliation
+│   └── exchange_service/       Binance mirror: client, signer client, sync engine, user data stream, reconciliation, audit log
 │   (each service with a database: app/models.py + migrations/ with its own Alembic history)
 ├── shared/
 │   ├── schemas/                health contracts, currency rules, Amount type, exchange ledger account IDs
 │   ├── events/                 envelope, contracts, outbox relay, Redis Streams consumer
-│   └── utilities/              config, database, redis, logging, health, app factory, migrations
+│   └── utilities/              config, database, redis, logging, health, app factory, migrations, audit_chain
+├── signer/                     dftps-signer (Rust): sealed keystore, Ed25519/HMAC signing, read-only policy, socket daemon, key-use log
 ├── infrastructure/
 │   ├── docker/                 one Dockerfile for every Python service
 │   ├── postgres/init/          creates one schema per service
@@ -822,7 +973,8 @@ crashing after debiting Account A but before crediting Account B.
 │   ├── integration/            run against the live stack
 │   ├── support/                an offline fake Binance (REST + WebSocket API)
 │   └── load/                   async load generator
-├── scripts/                    setup_venv.sh, verify_infrastructure.py, demo_transfer.py, seed_demo_data.py, owner_token.py
+├── scripts/                    setup_venv.sh, verify_infrastructure.py, audit.py, demo_transfer.py, seed_demo_data.py,
+│                               owner_token.py, fake_binance_key.py
 ├── docker-compose.yml
 ├── docker-compose.fake-binance.yml   the stack on the fake Binance (make up-fake-binance, CI)
 ├── .env.example
@@ -839,17 +991,21 @@ lifecycle, outbox relay and event consumers.
 ## Testing
 
 ```bash
-make test-unit          # 268 tests, no Docker required
+make test-unit          # 287 tests, no Docker required
 make dashboard-check    # dashboard: typecheck, 38 Vitest tests, production build
 make up-fake-binance    # then (make up works too; the exchange tests skip without the fake):
 make owner              # the tests call DFTPS as its owner (.dftps/api-token)
-make test-integration   # 60 tests against the live stack
-make verify             # end-to-end infrastructure check (12 checks)
-make e2e                # 9 Playwright tests drive the dashboard in Chromium (see below)
+make test-integration   # 64 tests against the live stack
+make verify             # end-to-end infrastructure check (13 checks)
+make audit              # every entry of the three audit logs
+make e2e                # 11 Playwright tests drive the dashboard in Chromium (see below)
 make demo               # the brief's example, with safety checks
 make load               # small load test through the gateway
 make lint
 ```
+
+The signer's 27 Rust tests need a Rust toolchain (`cd signer && cargo test`); CI runs
+them with `cargo fmt --check` and `cargo clippy -D warnings`.
 
 What the integration suite proves:
 
@@ -876,6 +1032,16 @@ What the integration suite proves:
   request signing (against Binance's documented example), key permissions, rate limits
   and clock drift, minor-unit conversion, each record's postings, the user data stream,
   and every reconciliation state.
+- **The Binance key never leaves the signer** (its own Rust tests, and Python tests
+  against the real `dftps-signer` binary): it starts locked, refuses an order, a transfer
+  or a withdrawal whatever the key may do, takes unlock and lock only from its own user,
+  pauses after wrong passphrases, and refuses a key file with one changed byte or weaker
+  Argon2 settings. Its Ed25519 signatures match RFC 8032's test vectors and its HMAC
+  signatures Binance's documented example; the fake Binance checks Ed25519 signatures
+  with a separate implementation, RFC 8032's reference code.
+- **The audit logs**: each is intact and only the owner reads it; PostgreSQL refuses to
+  update, delete or truncate either table; a change to any entry is reported at that
+  entry; and a chain written by Python verifies in Rust, and the reverse.
 - **What the dashboard reads**: one transfer's journey through every service under a
   single correlation ID, the event log's filters and cursor, the live WebSocket
   delivering `payment.created` and `payment.completed`, statistics counting the new
@@ -888,11 +1054,13 @@ The browser tests sign in once through the sign-in form (set `DFTPS_OWNER_PASSWO
 signed-out browser sees only the sign-in form, sign in and out again, send a transfer
 from the Transfers page and follow it to `Completed`
 and a balanced ledger entry, see a transfer larger than the balance declined, check the
-Exchange page's reconciliation and Sync now, and open every page with no console errors.
+Exchange page's reconciliation and Sync now, check that the Security page shows every
+audit log intact, and open every page with no console errors.
 
 Integration tests skip themselves when the stack is not running. CI runs lint and the
-unit tests, checks and builds the dashboard, then starts the whole stack on the fake
-Binance and runs `verify`, the integration tests, the demo and the browser tests. No test
+unit tests, the signer's Rust checks and tests, checks and builds the dashboard, then
+starts the whole stack on the fake Binance (with a signer key made for it) and runs
+`verify`, the integration tests, the demo, `make audit` and the browser tests. No test
 talks to the real Binance.
 
 ---

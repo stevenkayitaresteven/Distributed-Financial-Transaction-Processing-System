@@ -9,7 +9,8 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from services.api_gateway.app.auth.models import api_tokens, owner, sessions
+from services.api_gateway.app.auth.models import api_tokens, audit_log, owner, sessions
+from shared.utilities.audit_chain import PgAuditLog
 
 # After this many wrong attempts in a row, sign-in pauses: 1 minute, then
 # doubling with each further failure, up to an hour.
@@ -53,6 +54,8 @@ class TokenRecord:
 class AuthStore:
     def __init__(self, engine: AsyncEngine) -> None:
         self.engine = engine
+        # The owner's sign-in history: append-only, hash-chained, kept by a reset.
+        self.audit = PgAuditLog(engine, audit_log)
 
     # ------------------------------------------------------------------ owner
     async def owner(self) -> OwnerRecord | None:
@@ -83,7 +86,7 @@ class AuthStore:
         return result.rowcount == 1
 
     async def delete_owner(self) -> None:
-        """Remove the owner and everything that signs in as them."""
+        """Remove the owner and everything that signs in as them (not the audit log)."""
         async with self.engine.begin() as conn:
             await conn.execute(delete(sessions))
             await conn.execute(delete(api_tokens))

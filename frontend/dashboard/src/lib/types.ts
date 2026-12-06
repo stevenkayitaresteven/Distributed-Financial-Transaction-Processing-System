@@ -500,7 +500,8 @@ export interface ExchangeConnection {
 
 export interface SyncReport {
   trigger: string;
-  outcome: "OK" | "PARTIAL" | "BLOCKED" | "RATE_LIMITED" | "ERROR" | (string & {});
+  /** LOCKED: the signer's key is locked (make binance-unlock); NO_SIGNER: no usable key yet. */
+  outcome: "OK" | "PARTIAL" | "BLOCKED" | "RATE_LIMITED" | "ERROR" | "LOCKED" | "NO_SIGNER" | (string & {});
   detail: string;
   new_trades: number;
   new_deposits: number;
@@ -521,7 +522,8 @@ export interface SyncState {
 }
 
 export interface UserStreamState {
-  state: "CONNECTING" | "SUBSCRIBED" | "RECONNECTING" | "STOPPED";
+  /** WAITING_FOR_KEY: the signer's key is locked or missing; no WebSocket is opened until it is usable. */
+  state: "CONNECTING" | "SUBSCRIBED" | "RECONNECTING" | "STOPPED" | "WAITING_FOR_KEY";
   connected_since: ISODateTime | null;
   events_received: number;
   last_event_type: string | null;
@@ -566,9 +568,67 @@ export interface ExchangeStatus {
   guidance: string;
   notice: string | null;
   connection: ExchangeConnection | null;
+  /** The key Binance requests are signed with: never key material. */
+  key: ExchangeKey | null;
   sync: SyncState | null;
   user_stream: UserStreamState | null;
   reconciliation: ReconciliationRun | null;
+}
+
+/**
+ * "signer": sealed in dftps-signer (Rust), which signs DFTPS's read-only requests
+ * and nothing else; "env": the HMAC secret in .env (the fallback).
+ */
+export interface ExchangeKey {
+  source: "signer" | "env";
+  key_type: "ed25519" | "hmac" | null;
+  /** The start of the API key's SHA-256: which key, without showing it. */
+  fingerprint: string | null;
+  /** Null until the signer has answered. */
+  locked: boolean | null;
+  environment: BinanceEnvironment | null;
+  /** Ed25519: the public key registered on Binance (not a secret). */
+  public_key_pem: string | null;
+}
+
+// ---------------------------------------------------------------- audit logs (hash chains)
+export interface AuditVerification {
+  entries: number;
+  /** The newest entry's hash: `make audit` keeps it to catch a later rewrite. */
+  head: string;
+  intact: boolean;
+  first_bad_seq: number | null;
+  problem: string | null;
+}
+
+export interface AuditEntry {
+  seq: number;
+  at: ISODateTime;
+  event: string;
+  detail: Record<string, unknown>;
+  prev: string;
+  hash: string;
+}
+
+export interface AuditReport {
+  chain: AuditVerification;
+  entries: AuditEntry[];
+}
+
+export interface SignerAudit {
+  available: boolean;
+  /** Why the key-use log cannot be shown. */
+  reason?: string;
+  /** The whole chain, as the signer checked it. */
+  chain?: AuditVerification;
+  entries?: AuditEntry[];
+  /** The entries shown, checked again by the exchange-service against each other. */
+  entries_check?: AuditVerification;
+}
+
+export interface ExchangeAuditReport {
+  exchange: AuditReport;
+  signer: SignerAudit;
 }
 
 export interface ExchangeBalance {

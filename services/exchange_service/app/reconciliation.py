@@ -31,6 +31,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import select
 
+from services.exchange_service.app.audit import ExchangeAudit
 from services.exchange_service.app.models import (
     Balance,
     Connection,
@@ -142,8 +143,10 @@ class Reconciler:
         http: httpx.AsyncClient,
         connection_id: Any,  # callable returning the current connection ID, or None
         source: str,
+        audit: ExchangeAudit | None = None,
     ) -> None:
         self._runtime = runtime
+        self._audit = audit if audit is not None else ExchangeAudit()
         self._ledger_url = ledger_url.rstrip("/")
         self._http = http
         self._connection_id = connection_id
@@ -303,6 +306,17 @@ class Reconciler:
             )
             session.add(run)
             if previous is None or previous.status != status.value:
+                await self._audit.record(
+                    "reconciliation",
+                    {
+                        "connection": str(connection_id),
+                        "status": status.value,
+                        "was": previous.status if previous is not None else None,
+                        "assets_checked": run.assets_checked,
+                        "mismatched_assets": mismatched,
+                    },
+                    using=session,
+                )
                 await add_to_outbox(
                     session,
                     outbox,

@@ -17,6 +17,8 @@ import type {
   Accepted,
   ExchangeBalance,
   ExchangeDeposit,
+  AuditReport,
+  ExchangeAuditReport,
   ExchangeStatus,
   ExchangeTrade,
   ExchangeWithdrawal,
@@ -245,6 +247,12 @@ export const api = {
   exchangeSyncRuns: (query: { limit?: number; offset?: number } = {}, signal?: AbortSignal) =>
     request<Page<SyncRun>>("/v1/exchange/sync-runs", { query, signal }),
   exchangeSync: () => request<Accepted>("/v1/exchange/sync", { method: "POST" }),
+  exchangeAudit: (query: { limit?: number } = {}, signal?: AbortSignal) =>
+    request<ExchangeAuditReport>("/v1/exchange/audit", { query, signal }),
+
+  // the owner's sign-in history
+  ownerAudit: (query: { limit?: number } = {}, signal?: AbortSignal) =>
+    request<AuditReport>("/v1/audit", { query, signal }),
   exchangeRebaseline: () =>
     request<Accepted>("/v1/exchange/rebaseline", { method: "POST", query: { confirm: true } }),
 

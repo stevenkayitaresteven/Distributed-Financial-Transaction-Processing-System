@@ -1,4 +1,5 @@
-"""``/v1/auth``: sign in, sign out, and whether the owner is signed in.
+"""``/v1/auth``: sign in, sign out, and whether the owner is signed in;
+``/v1/audit``: the owner's sign-in history (owner only, like every route but these three).
 
 There is no endpoint that creates the owner: only ``make owner`` on the
 owner's own machine does, so no web page can ever claim the account first.
@@ -7,8 +8,9 @@ owner's own machine does, so no web page can ever claim the account first.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
@@ -20,8 +22,10 @@ from services.api_gateway.app.auth.service import (
     LoginOutcome,
     Way,
 )
+from shared.utilities.audit_chain import report
 
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
+audit_router = APIRouter(prefix="/v1/audit", tags=["auth"])
 
 NO_OWNER = "There is no owner account yet. On this computer, in the DFTPS folder, run: make owner"
 
@@ -123,3 +127,14 @@ async def logout(request: Request) -> Response:
     response = Response(status_code=204)
     response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
     return response
+
+
+@audit_router.get("", response_model=None)
+async def owner_audit(
+    request: Request, limit: int = Query(default=50, ge=1, le=1000)
+) -> dict[str, Any] | JSONResponse:
+    """The owner's audit log: whether its hash chain is intact, and its newest entries."""
+    auth = authenticator(request)
+    if auth is None:
+        return _unavailable()
+    return await report(auth.store.audit, limit)

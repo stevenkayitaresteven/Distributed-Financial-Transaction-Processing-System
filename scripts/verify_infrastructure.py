@@ -17,7 +17,9 @@ each path through the system:
      notification, with balances and the trial balance checked
   9. risk-service scored that payment (rules engine, shadow mode)
  10. exchange-service: when Binance is configured (testnet, live, or the fake
-     Binance override), the mirrored account reconciles with the ledger
+     Binance override), the signer's key is unlocked and the mirrored account
+     reconciles with the ledger
+ *  the audit logs (sign-ins, exchange, the signer's key use) are intact hash chains
  11. the dashboard: nginx serves the app and proxies the gateway, the live
      WebSocket included (skip with --skip-dashboard)
 
@@ -314,6 +316,15 @@ class Verifier:
         while True:
             reconciliation = body.get("reconciliation") or {}
             connection = body.get("connection") or {}
+            key = body.get("key") or {}
+            expect(
+                key.get("locked") is not True,
+                "the Binance key is locked (it is after every start): make binance-unlock",
+            )
+            last = (body.get("sync") or {}).get("last") or {}
+            expect(
+                last.get("outcome") != "NO_SIGNER", f"no usable Binance key: {last.get('detail')}"
+            )
             if reconciliation.get("status") == "MATCHED":
                 return (
                     f"Binance {body['environment']}: {reconciliation['assets_checked']} assets "
@@ -336,6 +347,25 @@ class Verifier:
             )
             time.sleep(1)
             body = self.client.get("/v1/exchange/status").json()
+
+    def audit_logs(self) -> str:
+        owner = self.client.get("/v1/audit", params={"limit": 1})
+        expect(owner.status_code == 200, f"/v1/audit returned {owner.status_code}")
+        chains = {"sign-ins": owner.json()["chain"]}
+        exchange = self.client.get("/v1/exchange/audit", params={"limit": 1})
+        if exchange.status_code == 200:
+            body = exchange.json()
+            chains["exchange"] = body["exchange"]["chain"]
+            if body["signer"]["available"]:
+                chains["key use"] = body["signer"]["chain"]
+        for name, chain in chains.items():
+            expect(
+                chain["intact"],
+                f"the {name} log changed at entry {chain['first_bad_seq']}: {chain['problem']}",
+            )
+        return ", ".join(f"{name} {chain['entries']} entries" for name, chain in chains.items()) + (
+            ": all intact (make audit checks every entry)"
+        )
 
     def dashboard_proxy(self) -> str:
         expect(self.dashboard.get("/healthz").text.strip() == "ok", "nginx /healthz did not answer")
@@ -411,6 +441,7 @@ def main() -> int:
     )
     verifier.run("Risk engine scores the payment (shadow mode)", verifier.risk_scoring)
     verifier.run("Exchange mirror (Binance -> ledger, reconciled)", verifier.exchange_mirror)
+    verifier.run("Audit logs (hash chains intact)", verifier.audit_logs)
     if not args.skip_dashboard:
         verifier.run(
             "Dashboard (nginx -> gateway, same-origin WebSocket)", verifier.dashboard_proxy

@@ -106,6 +106,18 @@ class ReconciliationRead(BaseModel):
     created_at: datetime
 
 
+class KeyRead(BaseModel):
+    """The key that signs: never key material. ``source`` is ``signer`` (dftps-signer,
+    sealed with the owner's passphrase) or ``env`` (an HMAC secret in .env)."""
+
+    source: str
+    key_type: str | None  # ed25519 or hmac; None until the signer has answered
+    fingerprint: str | None  # sha256 prefix of the API key
+    locked: bool | None  # the signer's key is sealed until make binance-unlock
+    environment: str | None  # the environment the signer's key was made for
+    public_key_pem: str | None  # Ed25519: the public key registered on Binance (not secret)
+
+
 class ExchangeStatus(BaseModel):
     venue: str
     environment: str  # off, testnet, live
@@ -117,6 +129,7 @@ class ExchangeStatus(BaseModel):
     unknown_symbols: list[str]
     guidance: str  # what to do next, in one sentence
     notice: str | None  # e.g. the regulatory notice for live use from Korea
+    key: KeyRead | None  # who signs, and whether the key is locked
     connection: ConnectionRead | None
     sync: SyncState | None
     user_stream: UserStreamRead | None

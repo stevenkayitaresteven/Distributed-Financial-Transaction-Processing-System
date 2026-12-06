@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import stat
 import time
@@ -232,6 +233,31 @@ def test_there_is_nobody_to_sign_in_before_make_owner():
     assert result.outcome is LoginOutcome.NO_OWNER
 
 
+def test_every_sign_in_attempt_and_sign_out_is_in_the_audit_log():
+    auth, store, clock = make_authenticator()
+    login(auth, clock, password="not the password")
+    for i in range(4):
+        login(auth, clock, password=f"wrong {i}")
+    login(auth, clock)  # paused: refused without checking the password
+    clock.now += 61
+    token = login(auth, clock).session_token
+    asyncio.run(auth.logout(token))
+    asyncio.run(auth.logout(token))  # already ended: nothing more to record
+    log = store.audit
+    assert log.events() == ["sign_in_failed"] * 5 + ["sign_in_refused", "signed_in", "signed_out"]
+    details = [json.loads(entry.detail) for entry in log.chain]
+    assert details[0] == {
+        "reason": "wrong_password_or_code",
+        "client_ip": "127.0.0.1",
+        "user_agent": "pytest",
+    }
+    assert details[4]["paused_for_s"] == 60 and details[5]["reason"] == "paused"
+    assert details[6]["session"] == details[7]["session"] == token_hash(token).hex()[:12]
+    assert asyncio.run(log.verify()).intact
+    text = "".join(entry.detail for entry in log.chain)
+    assert PASSWORD not in text and "not the password" not in text and token not in text
+
+
 def test_a_session_ends_after_30_idle_minutes():
     auth, store, clock = make_authenticator()
     token = login(auth, clock).session_token
@@ -335,6 +361,17 @@ def test_everything_but_health_and_sign_in_needs_the_owner(client):
         assert refused.json() == {"detail": "Sign in to DFTPS first."}
         assert refused.headers["www-authenticate"].startswith("Bearer")
         assert refused.headers["cache-control"] == "no-store"
+
+
+def test_the_owner_reads_the_audit_log_and_nobody_else_does(client, store, gateway_clock):
+    assert client.get("/v1/audit", headers=LOCAL).status_code == 401
+    assert sign_in(client, store, gateway_clock).status_code == 200
+    audit = client.get("/v1/audit?limit=10", headers=LOCAL)
+    assert audit.status_code == 200
+    body = audit.json()
+    assert body["chain"]["intact"] and body["chain"]["entries"] == 1
+    assert [entry["event"] for entry in body["entries"]] == ["signed_in"]
+    assert body["entries"][0]["detail"]["client_ip"] == "testclient"
 
 
 def test_signing_in_sets_a_strict_http_only_cookie(client, store, gateway_clock):
@@ -584,3 +621,26 @@ def test_database_errors_are_explained_in_plain_words():
     assert "no sign-in tables" in owner_cli.explain(
         Exception('relation "auth.owner" does not exist'), url
     )
+
+
+def test_owner_commands_are_in_the_audit_log_and_a_reset_keeps_it(tmp_path, owner_env):
+    store = FakeAuthStore()
+    args = cli_args(tmp_path)
+    for command in (
+        owner_cli.create,
+        owner_cli.new_token,
+        owner_cli.new_password,
+        owner_cli.sign_out,
+        owner_cli.reset,
+    ):
+        asyncio.run(command(store, args))  # type: ignore[arg-type]
+    assert store.audit.events() == [
+        "owner_created",
+        "api_token_issued",
+        "api_token_issued",
+        "password_changed",
+        "signed_out_everywhere",
+        "owner_reset",
+    ]
+    assert asyncio.run(store.audit.verify()).intact
+    assert PASSWORD not in "".join(entry.detail for entry in store.audit.chain)
