@@ -198,8 +198,12 @@ services:
         condition: service_healthy
       notification-service:
         condition: service_healthy
+      # Optional: the exchange mirror talks to an outside party (Binance). If it
+      # cannot get healthy, the gateway starts anyway and serves everything else;
+      # only /v1/exchange answers 503 and `make verify` names the problem.
       exchange-service:
         condition: service_healthy
+        required: false
 
   # ------------------------------------------------------------------- dashboard
   dashboard:

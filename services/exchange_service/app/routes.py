@@ -63,6 +63,8 @@ def _settings(request: Request) -> ExchangeSettings:
 
 
 def _guidance(settings: ExchangeSettings, connection: Connection | None) -> str:
+    if settings.binance_config_error:
+        return "Fix the Binance settings in .env (one setting per line), then run make up."
     if not settings.enabled:
         return (
             "Binance is off. Set BINANCE_ENVIRONMENT=testnet and a Spot Testnet key "
@@ -137,6 +139,7 @@ async def exchange_status(
         venue=VENUE,
         environment=settings.binance_environment.value,
         configured=settings.enabled and settings.has_credentials,
+        config_error=settings.binance_config_error,
         read_only_enforced=settings.binance_environment is BinanceEnvironment.LIVE,
         rest_url=settings.rest_url if settings.enabled else None,
         symbols=settings.symbols,

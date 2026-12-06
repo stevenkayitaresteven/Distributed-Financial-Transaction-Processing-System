@@ -265,6 +265,8 @@ class Verifier:
         status = self.client.get("/v1/exchange/status")
         expect(status.status_code == 200, f"/v1/exchange/status returned {status.status_code}")
         body = status.json()
+        problem = body.get("config_error")
+        expect(not problem, f"Binance settings in .env: {problem}")
         if not body["configured"]:
             return f"Binance {body['environment']}: not configured, nothing to reconcile"
         deadline = time.monotonic() + self.wait_seconds

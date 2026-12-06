@@ -279,12 +279,13 @@ removes the old `account-migrate` container, which the `migrate` job replaces.
 | `make verify` / `make test`: `no virtual environment at .venv` | Run `make venv` first. |
 | `make up`: `address already in use` or `port is already allocated` | Something on your machine already uses that host port. Set the matching variable in `.env` (`POSTGRES_PORT`, `REDIS_PORT`, `GATEWAY_PORT` or `DASHBOARD_PORT`) to a free port and run `make up` again. A `.env` created before the 15432/16379 defaults may still say `5432`/`6379`; update those lines, or delete `.env` and run `make env`. |
 | `make up`: `migrate` exits with an error | `docker compose logs migrate` shows which service's migration failed and why. `password authentication failed` means the volume was created with a different `POSTGRES_PASSWORD` than `.env` now has: restore the old password, or `make clean`. |
-| A service stays `unhealthy` | `make ps` shows which one; `docker compose logs <service>` shows why. `curl -s localhost:8000/health/system` names the failing dependency. |
+| A service stays `unhealthy` | `make ps` shows which one; `docker compose logs <service>` shows why. `curl -s localhost:8000/health/system` names the failing dependency. If it is `exchange-service`, `make up` still reports the error, but the gateway, the dashboard and payments start without it: only `/v1/exchange` is unavailable. |
 | A payment stays `PENDING` | An outbox relay or a consumer is not running. `/health/system` reports each service's `outbox` lag and `consumer:<stream>` checks; then `docker compose logs ledger-service payment-service`. |
 | Dashboard: the top bar says `Live feed reconnecting` | The WebSocket to the gateway dropped; it retries with backoff (1 s up to 15 s) and pages poll in the meantime. `make ps` shows whether `api-gateway` is healthy. |
 | Dashboard pages are empty | The database is new: run `make seed`, or send a payment from the Payments page. |
 | Exchange page: `Mismatch` | Binance's balance changed without a mirrored movement: Earn, Convert, dust, a pair not in `BINANCE_SYMBOLS`, or a testnet reset (restarting the in-memory fake does the same). The difference is shown per asset and never absorbed. Once you accept Binance's balance, `make exchange-rebaseline` (or **Rebaseline** on the page) starts a new mirror. |
 | Exchange page: `Blocked` | On live, the API key can do more than read (trade, transfer or withdraw). Create a new key with only "Enable Reading", put it in `.env` and run `make up`. |
+| Exchange page: `Binance settings not understood`, or `make verify`: `Binance settings in .env` | `BINANCE_ENVIRONMENT` holds something other than `off`, `testnet` or `live`: usually the key and secret were typed on its line, separated by commas. Put each setting on its own line (see [Connect the Binance Spot Testnet](#binance-exchange-mirror)) and run `make up`. Until then Binance stays off; the value is never logged or shown, in case it holds the secret. |
 | Exchange page: `Error` or `Rate limited` | The detail names the cause: usually a wrong key or secret, or the wrong environment for the key (a testnet key on live). When Binance's request weight is used up, DFTPS sends nothing until the `Retry-After` Binance gave, then resumes on its own. |
 | Start over from an empty database | `make clean` (deletes the volumes), then `make up`. |
 
@@ -480,8 +481,14 @@ its account in memory, so restarting its container is a "testnet reset".
 **Connect the Binance Spot Testnet.**
 
 1. Log in at https://testnet.binance.vision with GitHub and choose "Generate HMAC_SHA256 Key".
-2. In `.env`: `BINANCE_ENVIRONMENT=testnet`, `BINANCE_API_KEY=...`, `BINANCE_API_SECRET=...`
-   (never paste them anywhere else).
+2. In `.env`, one setting per line (never paste the key or secret anywhere else):
+
+   ```bash
+   BINANCE_ENVIRONMENT=testnet
+   BINANCE_API_KEY=<API Key>
+   BINANCE_API_SECRET=<Secret Key>
+   ```
+
 3. `make up`, then `make exchange-status`.
 
 For `live`, create a new key on Binance with only "Enable Reading" ticked and restrict it

@@ -288,3 +288,33 @@ def test_binance_is_off_unless_configured_and_secrets_stay_secret(monkeypatch):
     assert settings.rest_url == "https://testnet.binance.vision"
     assert settings.symbols == ["BTCUSDT", "ETHUSDT"]
     assert "super-secret" not in repr(settings) and "super-secret" not in str(settings)
+    assert settings.binance_config_error is None
+
+
+@pytest.mark.parametrize(
+    ("value", "says"),
+    [
+        # Key and secret pasted onto the environment's line, as one comma-separated value.
+        ("testnet,KEYKEYKEY123,SECRETSECRET456", "several values on one line"),
+        ("testnet KEYKEYKEY123", "several values on one line"),
+        ("production", "must be off, testnet or live"),
+    ],
+)
+def test_unreadable_binance_settings_switch_binance_off_without_echoing_them(
+    monkeypatch, value, says
+):
+    monkeypatch.setenv("BINANCE_ENVIRONMENT", value)
+    monkeypatch.setenv("BINANCE_API_KEY", "k")
+    monkeypatch.setenv("BINANCE_API_SECRET", "s")
+    settings = ExchangeSettings()  # no ValidationError: the service still starts
+    assert settings.binance_environment is BinanceEnvironment.OFF
+    assert not settings.enabled
+    assert says in settings.binance_config_error
+    for secret in ("KEYKEYKEY123", "SECRETSECRET456", "production"):
+        assert secret.lower() not in settings.binance_config_error.lower()
+
+
+def test_the_config_error_cannot_be_set_from_outside(monkeypatch):
+    monkeypatch.setenv("BINANCE_ENVIRONMENT", "testnet")
+    monkeypatch.setenv("BINANCE_CONFIG_ERROR", "injected")
+    assert ExchangeSettings().binance_config_error is None
