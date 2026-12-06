@@ -20,6 +20,7 @@ import time
 import uuid
 
 import httpx
+from owner_token import MISSING, auth_headers
 
 if sys.stdout.isatty():
     GREEN, RED, DIM, BOLD, RESET = "\033[32m", "\033[31m", "\033[2m", "\033[1m", "\033[0m"
@@ -42,7 +43,9 @@ def expect(condition: bool, message: str) -> None:
 
 class Demo:
     def __init__(self, base_url: str) -> None:
-        self.http = httpx.Client(base_url=base_url, timeout=10.0, trust_env=False)
+        self.http = httpx.Client(
+            base_url=base_url, headers=auth_headers(), timeout=10.0, trust_env=False
+        )
 
     # -- API helpers -------------------------------------------------------------------
 
@@ -210,6 +213,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base-url", default="http://localhost:8000")
     args = parser.parse_args()
+    if not auth_headers():
+        print(f"{RED}{MISSING}{RESET}")
+        return 1
     try:
         Demo(args.base_url).run()
     except (DemoFailed, httpx.HTTPError, KeyError) as exc:

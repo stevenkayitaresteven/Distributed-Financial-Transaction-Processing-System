@@ -19,6 +19,7 @@ DASHBOARD_DIR  := frontend/dashboard
 
 .PHONY: help venv env up down clean ps logs migrate verify demo test test-unit test-integration \
         lint format load seed psql redis-cli check-venv \
+        owner owner-status owner-token owner-password owner-signout owner-reset \
         dashboard-install dashboard-dev dashboard-check e2e-install e2e \
         up-fake-binance exchange-status exchange-sync exchange-rebaseline
 
@@ -56,6 +57,27 @@ logs: ## Follow logs of all services
 
 migrate: ## Run every service's database migrations
 	$(COMPOSE) run --rm migrate
+
+# DFTPS is private: one owner, made here on this computer (never through the web).
+OWNER := $(PY) -m services.api_gateway.app.owner
+
+owner: check-venv ## Create DFTPS's one owner: password, authenticator app, API token
+	@$(OWNER) create
+
+owner-status: check-venv ## The owner: last sign-in, wrong attempts, sessions, API token
+	@$(OWNER) status
+
+owner-token: check-venv ## New API token for scripts in .dftps/api-token (old one stops working)
+	@$(OWNER) token
+
+owner-password: check-venv ## Choose a new password (signs every browser out)
+	@$(OWNER) password
+
+owner-signout: check-venv ## Sign every browser out
+	@$(OWNER) signout
+
+owner-reset: check-venv ## Delete the owner to start over (e.g. lost phone); data stays
+	@$(OWNER) reset
 
 verify: check-venv ## Check that every infrastructure component communicates correctly
 	$(PY) scripts/verify_infrastructure.py --base-url $(GATEWAY_URL) --dashboard-url $(DASHBOARD_URL)
@@ -100,14 +122,14 @@ e2e-install: ## Download the browser the end-to-end tests drive (once)
 e2e: ## Browser tests against the running dashboard (make up first)
 	cd $(DASHBOARD_DIR) && DFTPS_DASHBOARD_URL=$(DASHBOARD_URL) npx playwright test
 
-exchange-status: ## Binance connection, sync and reconciliation status
-	@curl -fsS $(GATEWAY_URL)/v1/exchange/status | $(PY) -m json.tool
+exchange-status: check-venv ## Binance connection, sync and reconciliation status
+	@$(PY) scripts/call_gateway.py GET /v1/exchange/status --base-url $(GATEWAY_URL)
 
-exchange-sync: ## Sync the Binance account now
-	@curl -fsS -X POST $(GATEWAY_URL)/v1/exchange/sync | $(PY) -m json.tool
+exchange-sync: check-venv ## Sync the Binance account now
+	@$(PY) scripts/call_gateway.py POST /v1/exchange/sync --base-url $(GATEWAY_URL)
 
-exchange-rebaseline: ## After a Binance testnet reset: retire the mirror and start a new one
-	@curl -fsS -X POST "$(GATEWAY_URL)/v1/exchange/rebaseline?confirm=true" | $(PY) -m json.tool
+exchange-rebaseline: check-venv ## After a Binance testnet reset: retire the mirror and start a new one
+	@$(PY) scripts/call_gateway.py POST "/v1/exchange/rebaseline?confirm=true" --base-url $(GATEWAY_URL)
 
 psql: ## Open psql inside the Postgres container
 	$(COMPOSE) exec postgres sh -c 'psql -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'

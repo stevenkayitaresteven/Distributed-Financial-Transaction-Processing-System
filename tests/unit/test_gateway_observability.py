@@ -4,7 +4,6 @@ import json
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from services.api_gateway.app import event_feed
 from services.api_gateway.app.event_feed import (
@@ -14,8 +13,8 @@ from services.api_gateway.app.event_feed import (
     parse_entry,
     read_events,
 )
-from services.api_gateway.app.main import app
 from services.api_gateway.app.metrics import RequestMetrics, percentile, route_group
+from tests.unit.owner_fakes import owner_client
 
 
 def event_fields(event_type: str, correlation_id: str = "req-1", **payload) -> dict[str, str]:
@@ -144,14 +143,14 @@ def test_a_slow_subscriber_is_flagged_not_allowed_to_block_the_feed(monkeypatch)
 
 
 def test_list_events_validates_its_cursor_and_stream_names():
-    with TestClient(app) as client:
+    with owner_client() as client:
         assert client.get("/v1/events?before=not-an-id").status_code == 422
         assert client.get("/v1/events?stream=bogus").status_code == 422
         assert client.get("/v1/events?limit=501").status_code == 422
 
 
 def test_live_feed_closes_cleanly_without_redis():
-    with TestClient(app) as client, client.websocket_connect("/v1/events/live") as ws:
+    with owner_client() as client, client.websocket_connect("ws://localhost/v1/events/live") as ws:
         message = ws.receive()
         assert message["type"] == "websocket.close"
         assert message["code"] == 1011

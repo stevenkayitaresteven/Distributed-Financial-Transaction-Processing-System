@@ -4,18 +4,18 @@ from datetime import UTC, datetime
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
 from services.api_gateway.app.main import app
 from services.api_gateway.app.system_health import overall_status
 from shared.schemas.health import HealthStatus
+from tests.unit.owner_fakes import owner_client
 
 ACCOUNT_URL = "http://localhost:8001"
 
 
 @pytest.fixture
 def gateway():
-    with TestClient(app) as client:
+    with owner_client() as client:
         yield client
 
 

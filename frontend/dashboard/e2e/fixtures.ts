@@ -32,6 +32,12 @@ export async function fundedAccount(request: APIRequestContext, owner: string, a
 }
 
 export const test = base.extend<{ consoleErrors: string[] }>({
+  // API calls in the tests go out as the signed-in owner, like the page's own.
+  request: async ({ playwright, baseURL, storageState }, use) => {
+    const request = await playwright.request.newContext({ baseURL, storageState });
+    await use(request);
+    await request.dispose();
+  },
   consoleErrors: async ({ page }, use) => {
     const errors = watchErrors(page);
     await use(errors);

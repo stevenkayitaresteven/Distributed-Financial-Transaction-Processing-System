@@ -6,9 +6,10 @@
 # Start-up order is enforced with health checks, not sleeps:
 #   postgres + redis healthy -> migrate completes -> services healthy -> gateway
 #
-# Only the gateway (API) and the dashboard (operations console) are meant for
-# clients. Every host port is bound to 127.0.0.1; the services' own ports are
-# there for local debugging (each serves Swagger UI at /docs).
+# DFTPS is private: one owner, on this computer. Only the gateway (API) and the
+# dashboard publish a port, bound to 127.0.0.1, and the gateway answers nobody
+# but the owner (`make owner` creates them). The services publish no port at
+# all, so nothing reaches them without going through that check.
 
 name: dfps
 
@@ -106,7 +107,6 @@ services:
     <<: *python-service
     command: ["uvicorn", "services.account_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
-    ports: ["127.0.0.1:8001:8000"]
     depends_on: &needs-schema
       <<: *needs-infra
       migrate:
@@ -119,35 +119,30 @@ services:
       <<: *data-service-env
       # Intake verifies accounts synchronously ("does Account A exist?").
       ACCOUNT_SERVICE_URL: http://account-service:8000
-    ports: ["127.0.0.1:8002:8000"]
     depends_on: *needs-schema
 
   ledger-service:
     <<: *python-service
     command: ["uvicorn", "services.ledger_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
-    ports: ["127.0.0.1:8003:8000"]
     depends_on: *needs-schema
 
   risk-service:
     <<: *python-service
     command: ["uvicorn", "services.risk_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
-    ports: ["127.0.0.1:8004:8000"]
     depends_on: *needs-schema
 
   settlement-service:
     <<: *python-service
     command: ["uvicorn", "services.settlement_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
-    ports: ["127.0.0.1:8005:8000"]
     depends_on: *needs-infra
 
   notification-service:
     <<: *python-service
     command: ["uvicorn", "services.notification_service.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment: *data-service-env
-    ports: ["127.0.0.1:8006:8000"]
     depends_on: *needs-schema
 
   # Mirrors a Binance Spot account into the ledger. Off unless BINANCE_ENVIRONMENT
@@ -166,7 +161,6 @@ services:
       BINANCE_SYMBOLS: ${BINANCE_SYMBOLS:-BTCUSDT,ETHUSDT,BNBUSDT}
       BINANCE_SYNC_INTERVAL_SECONDS: ${BINANCE_SYNC_INTERVAL_SECONDS:-60}
       BINANCE_USER_STREAM_ENABLED: ${BINANCE_USER_STREAM_ENABLED:-true}
-    ports: ["127.0.0.1:8007:8000"]
     depends_on: *needs-schema
 
   api-gateway:
@@ -174,6 +168,8 @@ services:
     command: ["uvicorn", "services.api_gateway.app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     environment:
       <<: *common-env
+      # Its own schema, "auth": the owner's password hash, sessions and API token.
+      DATABASE_URL: *database-url
       ACCOUNT_SERVICE_URL: http://account-service:8000
       PAYMENT_SERVICE_URL: http://payment-service:8000
       LEDGER_SERVICE_URL: http://ledger-service:8000
@@ -181,11 +177,11 @@ services:
       SETTLEMENT_SERVICE_URL: http://settlement-service:8000
       NOTIFICATION_SERVICE_URL: http://notification-service:8000
       EXCHANGE_SERVICE_URL: http://exchange-service:8000
-    # 127.0.0.1 until JWT auth lands in a later phase.
+    # Owner sign-in required for everything but /health. Still bound to 127.0.0.1:
+    # DFTPS holds Binance keys and is meant for this computer only.
     ports: ["127.0.0.1:${GATEWAY_PORT:-8000}:8000"]
     depends_on:
-      redis:
-        condition: service_healthy
+      <<: *needs-schema
       account-service:
         condition: service_healthy
       payment-service:
@@ -213,8 +209,8 @@ services:
     restart: unless-stopped
     environment:
       DFTPS_GATEWAY_URL: http://api-gateway:8000
-    # The operations console: http://localhost:3000. Bound to 127.0.0.1 because
-    # it can create payments and there is no login until JWT auth lands.
+    # The operations console: http://localhost:3000, behind the owner's sign-in.
+    # Bound to 127.0.0.1: it is for this computer only.
     ports: ["127.0.0.1:${DASHBOARD_PORT:-3000}:8080"]
     depends_on:
       api-gateway:

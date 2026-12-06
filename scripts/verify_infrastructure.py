@@ -5,6 +5,8 @@ Runs against the API gateway (the stack must be up: ``make up``) and checks
 each path through the system:
 
   1. gateway is alive
+  *  it answers only its owner: no credentials 401, a foreign Host 400, a
+     cross-site write 403; the services publish no port that bypasses it
   2. gateway -> every service -> its PostgreSQL schema + Redis (aggregated health)
   3. each service is pinned to its own schema; Redis persistence (AOF) is on
   4. gateway -> account-service -> PostgreSQL: write, then read back
@@ -18,6 +20,9 @@ each path through the system:
      Binance override), the mirrored account reconciles with the ledger
  11. the dashboard: nginx serves the app and proxies the gateway, the live
      WebSocket included (skip with --skip-dashboard)
+
+DFTPS is private, so this calls the gateway as its owner: with the API token
+that ``make owner`` wrote to ``.dftps/api-token`` (or ``DFTPS_API_TOKEN``).
 
 Exit code 0 when everything passes, 1 otherwise. Usage:
 
@@ -37,6 +42,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+from owner_token import MISSING, auth_headers
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
@@ -74,8 +80,15 @@ def expect(condition: bool, message: str) -> None:
 
 class Verifier:
     def __init__(self, base_url: str, wait_seconds: float, dashboard_url: str) -> None:
-        self.client = httpx.Client(base_url=base_url, timeout=10.0, trust_env=False)
-        self.dashboard = httpx.Client(base_url=dashboard_url, timeout=10.0, trust_env=False)
+        self.headers = auth_headers()
+        self.client = httpx.Client(
+            base_url=base_url, headers=self.headers, timeout=10.0, trust_env=False
+        )
+        self.dashboard = httpx.Client(
+            base_url=dashboard_url, headers=self.headers, timeout=10.0, trust_env=False
+        )
+        # Someone who is not the owner: no credentials at all.
+        self.anonymous = httpx.Client(base_url=base_url, timeout=10.0, trust_env=False)
         self.wait_seconds = wait_seconds
         self.results: list[Result] = []
         self.system: dict | None = None
@@ -110,6 +123,34 @@ class Verifier:
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(2)
+
+    def owner_only(self) -> str:
+        session = self.client.get("/v1/auth/session").json()
+        expect(
+            session.get("authenticated") is True and session.get("via") == "token",
+            "the gateway refused the API token in .dftps/api-token: make owner-token",
+        )
+        for path in ("/v1/accounts", "/health/system", "/v1/exchange/status"):
+            status = self.anonymous.get(path).status_code
+            expect(status == 401, f"GET {path} without credentials returned {status}, not 401")
+        foreign = self.anonymous.get("/health/live", headers={"Host": "dftps.example.com"})
+        expect(foreign.status_code == 400, f"a foreign Host got {foreign.status_code}, not 400")
+        cross_site = self.anonymous.post(
+            "/v1/accounts",
+            json={"owner_name": "x", "currency": "KRW"},
+            headers={"Origin": "https://attacker.example"},
+        )
+        expect(
+            cross_site.status_code == 403,
+            f"a cross-site POST got {cross_site.status_code}, not 403",
+        )
+        exposed = [port for port in range(8001, 8008) if _is_dftps_service(port)]
+        expect(
+            not exposed,
+            f"services answer on 127.0.0.1:{exposed} without the sign-in: "
+            "recreate the stack with make up",
+        )
+        return "anonymous 401 · foreign Host 400 · cross-site 403 · services not published"
 
     def system_health(self) -> str:
         deadline = time.monotonic() + self.wait_seconds
@@ -306,7 +347,12 @@ class Verifier:
         api = self.dashboard.get("/v1/system/streams")
         expect(api.status_code == 200, f"API through the dashboard returned {api.status_code}")
         ws_url = str(self.dashboard.base_url).rstrip("/").replace("http", "ws", 1)
-        with connect(f"{ws_url}/v1/events/live", open_timeout=5, proxy=None) as socket:
+        with connect(
+            f"{ws_url}/v1/events/live",
+            additional_headers=self.headers,
+            open_timeout=5,
+            proxy=None,
+        ) as socket:
             hello = json.loads(socket.recv(timeout=5))
         expect(hello.get("type") == "hello", f"live feed opened with {hello!r}")
         return f"app shell + API + live WebSocket via {self.dashboard.base_url}"
@@ -324,6 +370,16 @@ class Verifier:
         raise CheckFailed(f"payment {payment_id} still PENDING after 10s: is the outbox relay up?")
 
 
+def _is_dftps_service(port: int) -> bool:
+    """Whether a DFTPS service answers on this port of this computer (it must not:
+    only the gateway, which checks for the owner, is published)."""
+    try:
+        response = httpx.get(f"http://127.0.0.1:{port}/health/live", timeout=1.0, trust_env=False)
+        return "service" in response.json()
+    except (httpx.HTTPError, ValueError):
+        return False
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base-url", default="http://localhost:8000")
@@ -338,8 +394,12 @@ def main() -> int:
     args = parser.parse_args()
 
     print(f"\n{BOLD}Verifying infrastructure at {args.base_url}{RESET}\n")
+    if not auth_headers():
+        print(f"  {RED}{MISSING}{RESET}\n")
+        return 1
     verifier = Verifier(args.base_url, args.wait, args.dashboard_url)
     verifier.run("Gateway liveness", verifier.gateway_alive)
+    verifier.run("Owner only (sign-in required everywhere)", verifier.owner_only)
     verifier.run("System health (gateway -> services -> Postgres/Redis)", verifier.system_health)
     verifier.run("Schema-per-service isolation + Redis durability", verifier.schema_isolation)
     verifier.run("PostgreSQL write/read via gateway", verifier.postgres_roundtrip)

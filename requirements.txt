@@ -23,3 +23,9 @@ httpx==0.29.0
 # WebSocket client: Binance's user data stream (exchange-service), and the
 # gateway's live-feed checks in the verify script and integration tests.
 websockets==17.4
+
+# The owner's sign-in (gateway): Argon2id password hashing (the reference C
+# implementation, RFC 9106), and the QR code `make owner` shows for the
+# authenticator app.
+argon2-cffi==25.1.0
+segno==1.6.6

@@ -64,6 +64,19 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - name: Start the stack
         run: docker compose up --build --detach --wait --wait-timeout 180
+      # DFTPS answers only its owner. Make a throwaway one for this run: the
+      # scripts use the API token it writes (.dftps/api-token), the browser tests
+      # sign in with the password and a code from the TOTP secret.
+      - name: Create the owner
+        run: |
+          password="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+          secret="$(python -c 'import base64, secrets; print(base64.b32encode(secrets.token_bytes(20)).decode())')"
+          echo "::add-mask::$password"
+          echo "::add-mask::$secret"
+          echo "DFTPS_OWNER_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "DFTPS_OWNER_TOTP_SECRET=$secret" >> "$GITHUB_ENV"
+          DFTPS_OWNER_PASSWORD="$password" DFTPS_OWNER_TOTP_SECRET="$secret" \
+            python -m services.api_gateway.app.owner create --from-env
       - name: Verify infrastructure
         run: python scripts/verify_infrastructure.py
       - name: Integration tests

@@ -13,6 +13,7 @@ import pytest
 from redis.asyncio import Redis
 from sqlalchemy.exc import SQLAlchemyError
 
+from scripts.owner_token import MISSING, auth_headers
 from shared.utilities.database import Database
 
 GATEWAY_URL = os.environ.get(
@@ -41,11 +42,16 @@ def pytest_collection_modifyitems(items):
 
 @pytest.fixture(scope="session")
 def gateway() -> httpx.Client:
-    client = httpx.Client(base_url=GATEWAY_URL, timeout=10.0, trust_env=False)
+    """The gateway, called as its owner (the API token from ``make owner``)."""
+    client = httpx.Client(
+        base_url=GATEWAY_URL, headers=auth_headers(), timeout=10.0, trust_env=False
+    )
     try:
         client.get("/health/live").raise_for_status()
     except httpx.HTTPError:
         pytest.skip(f"stack not reachable at {GATEWAY_URL}; run `make up` first")
+    if not auth_headers():
+        pytest.fail(MISSING)
     yield client
     client.close()
 
